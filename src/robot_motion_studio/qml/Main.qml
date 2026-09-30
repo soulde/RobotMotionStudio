@@ -1,0 +1,400 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Controls.Material
+import QtQuick.Layouts
+
+ApplicationWindow {
+    id: window
+    title: "Robot Motion Studio"
+    width: 1440
+    height: 900
+    minimumWidth: 1040
+    minimumHeight: 680
+    visible: true
+    color: "#101318"
+    Material.theme: Material.Dark
+    Material.accent: "#73c7ae"
+    palette.window: "#171b22"
+    palette.windowText: "#e8edf4"
+    palette.button: "#232a33"
+    palette.buttonText: "#e8edf4"
+    palette.base: "#13171d"
+    palette.alternateBase: "#171b22"
+    palette.text: "#e8edf4"
+    palette.placeholderText: "#929cab"
+    palette.highlight: "#73c7ae"
+
+    readonly property color panelColor: "#171b22"
+    readonly property color borderColor: "#292f39"
+    readonly property color textColor: "#e8edf4"
+    readonly property color mutedColor: "#929cab"
+    readonly property color accentColor: "#73c7ae"
+
+    function pad(value, width) {
+        var text = String(value)
+        while (text.length < width)
+            text = "0" + text
+        return text
+    }
+
+    function formatTime(seconds) {
+        var milliseconds = Math.max(0, Math.round(seconds * 1000))
+        var minutes = Math.floor(milliseconds / 60000)
+        var wholeSeconds = Math.floor(milliseconds / 1000) % 60
+        var fraction = milliseconds % 1000
+        return pad(minutes, 2) + ":" + pad(wholeSeconds, 2) + "." + pad(fraction, 3)
+    }
+
+    function hasTextFocus() {
+        return activeFocusItem instanceof TextInput
+    }
+
+    Shortcut {
+        sequence: "Space"
+        enabled: !window.hasTextFocus()
+        onActivated: appController.toggle_playback()
+    }
+    Shortcut { sequence: "Left"; enabled: !window.hasTextFocus(); onActivated: appController.previous_frame() }
+    Shortcut { sequence: "Right"; enabled: !window.hasTextFocus(); onActivated: appController.next_frame() }
+    Shortcut { sequence: "Shift+Left"; enabled: !window.hasTextFocus(); onActivated: appController.jump_seconds(-5) }
+    Shortcut { sequence: "Shift+Right"; enabled: !window.hasTextFocus(); onActivated: appController.jump_seconds(5) }
+    Shortcut { sequence: "J"; enabled: !window.hasTextFocus(); onActivated: appController.reverse_playback() }
+    Shortcut { sequence: "K"; enabled: !window.hasTextFocus(); onActivated: appController.pause() }
+    Shortcut { sequence: "L"; enabled: !window.hasTextFocus(); onActivated: appController.forward_playback() }
+    Shortcut { sequence: "Home"; enabled: !window.hasTextFocus(); onActivated: appController.home() }
+    Shortcut { sequence: "End"; enabled: !window.hasTextFocus(); onActivated: appController.end() }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 58
+            color: window.panelColor
+            border.color: window.borderColor
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 22
+                anchors.rightMargin: 22
+                spacing: 18
+
+                Label {
+                    text: "RMS"
+                    color: window.accentColor
+                    font.pixelSize: 19
+                    font.weight: Font.DemiBold
+                }
+                Rectangle {
+                    Layout.preferredWidth: 1
+                    Layout.preferredHeight: 24
+                    color: window.borderColor
+                }
+                Label {
+                    text: "Robot Motion Studio"
+                    color: window.textColor
+                    font.pixelSize: 15
+                    font.weight: Font.Medium
+                }
+                Item { Layout.fillWidth: true }
+                Label {
+                    text: "SOMA BVH Player"
+                    color: window.mutedColor
+                    font.pixelSize: 12
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 0
+
+            Rectangle {
+                Layout.preferredWidth: 310
+                Layout.fillHeight: true
+                color: window.panelColor
+                border.color: window.borderColor
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 18
+                    spacing: 14
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            text: "Dataset"
+                            color: window.textColor
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                        }
+                        Item { Layout.fillWidth: true }
+                        ToolButton {
+                            text: "↻"
+                            ToolTip.text: "Reload dataset"
+                            ToolTip.visible: hovered
+                            onClicked: appController.refresh_dataset()
+                        }
+                    }
+
+                    Button {
+                        Layout.fillWidth: true
+                        text: "Choose Dataset Folder…"
+                        highlighted: true
+                        onClicked: appController.choose_dataset_root()
+                    }
+
+                    TextField {
+                        Layout.fillWidth: true
+                        placeholderText: "Search motions"
+                        onTextEdited: appController.set_search_query(text)
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: appController.datasetRoot
+                        color: window.mutedColor
+                        font.pixelSize: 10
+                        elide: Text.ElideMiddle
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 8
+                        text: "MOTIONS"
+                        color: window.mutedColor
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                    }
+
+                    ScrollView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        contentWidth: availableWidth
+                        background: Rectangle {
+                            radius: 6
+                            color: "#13171d"
+                            border.color: window.borderColor
+                        }
+
+                        Column {
+                            width: parent.width
+                            spacing: 4
+
+                            Repeater {
+                                model: appController.groupedMotions
+                                delegate: Column {
+                                    required property var modelData
+                                    width: parent.width
+                                    spacing: 2
+
+                                    Label {
+                                        leftPadding: 10
+                                        topPadding: 10
+                                        text: modelData.directory
+                                        color: window.mutedColor
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                    }
+
+                                    Repeater {
+                                        model: modelData.motions
+                                        delegate: ItemDelegate {
+                                            required property var modelData
+                                            width: parent.width
+                                            height: 36
+                                            text: modelData.name
+                                            highlighted: appController.activeMotion.path === modelData.path
+                                            onClicked: appController.load_motion(modelData.index)
+
+                                            ToolTip.text: modelData.relativePath
+                                            ToolTip.visible: hovered
+                                        }
+                                    }
+                                }
+                            }
+
+                            Label {
+                                visible: appController.totalMotions === 0
+                                width: parent.width
+                                padding: 18
+                                text: appController.datasetRoot.length === 0
+                                      ? "Choose a folder containing SOMA BVH files to browse your dataset."
+                                      : "No matching motions found."
+                                color: window.mutedColor
+                                wrapMode: Text.WordWrap
+                                horizontalAlignment: Text.AlignHCenter
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: appController.statusMessage
+                        color: window.mutedColor
+                        font.pixelSize: 10
+                        elide: Text.ElideRight
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Button {
+                            text: "Previous"
+                            enabled: appController.selectedIndex > 0
+                            onClicked: appController.previous_motion()
+                        }
+                        Item { Layout.fillWidth: true }
+                        Label {
+                            text: (appController.selectedIndex >= 0 ? appController.selectedIndex + 1 : 0)
+                                  + " / " + appController.totalMotions
+                            color: window.mutedColor
+                        }
+                        Item { Layout.fillWidth: true }
+                        Button {
+                            text: "Next"
+                            enabled: appController.selectedIndex >= 0
+                                     && appController.selectedIndex + 1 < appController.totalMotions
+                            onClicked: appController.next_motion()
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                color: "#101318"
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 20
+                    spacing: 14
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            text: "Viewport"
+                            color: window.textColor
+                            font.pixelSize: 14
+                            font.weight: Font.DemiBold
+                        }
+                        Item { Layout.fillWidth: true }
+                        ToolButton {
+                            text: "Reset View"
+                            onClicked: appController.viewport.reset_camera()
+                        }
+                        CheckBox {
+                            text: "Follow Root"
+                            checked: appController.viewport.followRoot
+                            onToggled: appController.viewport.set_follow_root(checked)
+                        }
+                    }
+
+                    SkeletonViewport {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        viewportModel: appController.viewport
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 226
+            color: window.panelColor
+            border.color: window.borderColor
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 18
+                spacing: 12
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Button { text: "−5s"; onClicked: appController.jump_seconds(-5) }
+                    Button {
+                        text: "|◀"
+                        ToolTip.text: "Previous frame"
+                        ToolTip.visible: hovered
+                        onClicked: appController.previous_frame()
+                    }
+                    Button {
+                        text: "◀"
+                        ToolTip.text: "Reverse playback"
+                        ToolTip.visible: hovered
+                        onClicked: appController.reverse_playback()
+                    }
+                    Button {
+                        text: appController.playing ? "Ⅱ" : "▶"
+                        highlighted: true
+                        onClicked: appController.toggle_playback()
+                    }
+                    Button {
+                        text: "▶|"
+                        ToolTip.text: "Next frame"
+                        ToolTip.visible: hovered
+                        onClicked: appController.next_frame()
+                    }
+                    Button { text: "+5s"; onClicked: appController.jump_seconds(5) }
+                    TextField {
+                        id: timeEntry
+                        Layout.preferredWidth: 100
+                        horizontalAlignment: Text.AlignHCenter
+                        text: window.formatTime(appController.currentTime)
+                        selectByMouse: true
+                        onAccepted: {
+                            appController.seek_time_text(text)
+                            text = window.formatTime(appController.currentTime)
+                        }
+                        Connections {
+                            target: appController
+                            function onPlaybackStateChanged() {
+                                if (!timeEntry.activeFocus)
+                                    timeEntry.text = window.formatTime(appController.currentTime)
+                            }
+                        }
+                    }
+                    Label { text: "/ " + window.formatTime(appController.duration); color: window.mutedColor }
+                    Label { text: "Frame"; color: window.mutedColor; Layout.leftMargin: 4 }
+                    TextField {
+                        id: frameEntry
+                        Layout.preferredWidth: 64
+                        horizontalAlignment: Text.AlignHCenter
+                        text: String(appController.currentFrame)
+                        selectByMouse: true
+                        onAccepted: {
+                            appController.seek_frame_text(text)
+                            text = String(appController.currentFrame)
+                        }
+                        Connections {
+                            target: appController
+                            function onPlaybackStateChanged() {
+                                if (!frameEntry.activeFocus)
+                                    frameEntry.text = String(appController.currentFrame)
+                            }
+                        }
+                    }
+                    Label { text: "/ " + appController.totalFrames; color: window.mutedColor }
+                    Item { Layout.fillWidth: true }
+                    ComboBox {
+                        model: ["0.1x", "0.25x", "0.5x", "1x", "1.5x", "2x", "4x"]
+                        currentIndex: Math.max(0, [0.1, 0.25, 0.5, 1, 1.5, 2, 4].indexOf(appController.speed))
+                        onActivated: appController.set_speed(Number(currentText.slice(0, -1)))
+                    }
+                }
+
+                Timeline {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    playbackController: appController
+                    rangeModel: appController.timelineView
+                }
+            }
+        }
+    }
+}

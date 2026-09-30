@@ -9,7 +9,12 @@ from pathlib import Path
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 from PySide6.QtWidgets import QFileDialog
 
-from robot_motion_studio.core.models import MotionInfo, SkeletonDefinition, SkeletonMotion
+from robot_motion_studio.core.models import (
+    MotionInfo,
+    PlaybackState,
+    SkeletonDefinition,
+    SkeletonMotion,
+)
 from robot_motion_studio.core.playback import PlaybackClock
 from robot_motion_studio.core.timecode import parse_time_input
 from robot_motion_studio.dataset.adapters.soma_bvh import parse_bvh
@@ -48,6 +53,7 @@ class AppController(QObject):
         self._skeleton: SkeletonDefinition | None = None
         self._motion: SkeletonMotion | None = None
         self._clock: PlaybackClock | None = None
+        self._playback_snapshot: PlaybackState | None = None
         self._viewport = ViewportController(self)
         self._timeline_view = TimelineViewModel(self)
         self._status_message = "Choose a folder containing SOMA BVH files."
@@ -285,9 +291,7 @@ class AppController(QObject):
             self._timer.stop()
             return
         state = self._clock.tick()
-        self._viewport.set_frame(state.current_frame)
-        self.playbackStateChanged.emit()
-        self.skeletonFrameChanged.emit()
+        self._emit_playback(state)
         if not state.playing:
             self._timer.stop()
 
@@ -362,6 +366,7 @@ class AppController(QObject):
     def _clear_motion(self) -> None:
         self._timer.stop()
         self._clock = None
+        self._playback_snapshot = None
         self._motion = None
         self._skeleton = None
         self._active_motion = {}
@@ -421,7 +426,7 @@ class AppController(QObject):
         return result
 
     def _state_value(self, name: str) -> object:
-        state = self._clock.state if self._clock is not None else None
+        state = self._playback_snapshot
         return (
             getattr(state, name)
             if state is not None
@@ -450,13 +455,16 @@ class AppController(QObject):
         }
 
     def _joint_positions(self) -> list[list[float]]:
-        if self._motion is None or self._clock is None:
+        if self._motion is None or self._playback_snapshot is None:
             return []
-        return self._motion.global_positions[self._clock.state.current_frame].tolist()
+        return self._motion.global_positions[self._playback_snapshot.current_frame].tolist()
 
-    def _emit_playback(self) -> None:
+    def _emit_playback(self, state: PlaybackState | None = None) -> None:
         if self._clock is not None:
-            self._viewport.set_frame(self._clock.state.current_frame)
+            self._playback_snapshot = state if state is not None else self._clock.state
+            self._viewport.set_frame(self._playback_snapshot.current_frame)
+        else:
+            self._playback_snapshot = None
         self.playbackStateChanged.emit()
         self.skeletonFrameChanged.emit()
 

@@ -20,6 +20,7 @@ class ViewportController(QObject):
         self._motion: SkeletonMotion | None = None
         self._frame_index = 0
         self._follow_root = False
+        self._scene_span = 1.0
 
     jointNames = Property(
         "QVariantList",
@@ -33,6 +34,7 @@ class ViewportController(QObject):
     )
     jointPositions = Property("QVariantList", lambda self: self._positions(), notify=frameChanged)
     frameIndex = Property(int, lambda self: self._frame_index, notify=frameChanged)
+    sceneSpan = Property(float, lambda self: self._scene_span, notify=frameChanged)
     followRoot = Property(bool, lambda self: self._follow_root, notify=followRootChanged)
 
     def set_motion(self, skeleton: SkeletonDefinition, motion: SkeletonMotion) -> None:
@@ -42,6 +44,9 @@ class ViewportController(QObject):
         self._skeleton = skeleton
         self._motion = motion
         self._frame_index = 0
+        root_positions = motion.global_positions[:, :1, :]
+        relative_positions = motion.global_positions - root_positions
+        self._scene_span = max(1.0, float(abs(relative_positions).max()))
         self.frameChanged.emit()
 
     @Slot()
@@ -49,6 +54,7 @@ class ViewportController(QObject):
         self._skeleton = None
         self._motion = None
         self._frame_index = 0
+        self._scene_span = 1.0
         self.frameChanged.emit()
 
     @Slot(int)

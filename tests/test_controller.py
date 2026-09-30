@@ -6,6 +6,7 @@ from PySide6.QtCore import QCoreApplication
 from PySide6.QtTest import QSignalSpy
 
 from robot_motion_studio.app.controller import AppController
+from robot_motion_studio.core.models import PlaybackState
 
 _APP = QCoreApplication.instance() or QCoreApplication([])
 
@@ -121,3 +122,33 @@ def test_switching_dataset_discards_a_motion_load_from_the_old_root(tmp_path) ->
 
     assert not controller.activeMotion
     assert controller.motions[0]["name"] == "new_motion"
+
+
+def test_playback_properties_share_one_sampled_state() -> None:
+    controller = AppController()
+
+    class AdvancingClock:
+        samples = 0
+
+        @property
+        def state(self) -> PlaybackState:
+            self.samples += 1
+            return PlaybackState(0.1 * self.samples, self.samples, 0.3, 3, 10.0, 1.0, True, 1)
+
+    clock = AdvancingClock()
+    controller._clock = clock  # type: ignore[assignment]
+    controller._emit_playback()
+
+    assert controller.currentTime == 0.1
+    assert controller.currentFrame == 1
+    assert controller.playbackState == {
+        "currentTime": 0.1,
+        "currentFrame": 1,
+        "duration": 0.3,
+        "totalFrames": 3,
+        "fps": 10.0,
+        "speed": 1.0,
+        "playing": True,
+        "direction": 1,
+    }
+    assert clock.samples == 1

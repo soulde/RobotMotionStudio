@@ -61,13 +61,7 @@ Item {
             if (viewportModel && viewportModel.followRoot && points.length > 0)
                 center = points[0]
 
-            var span = 1
-            var skeletonOrigin = points.length > 0 ? points[0] : [0, 0, 0]
-            for (var i = 0; i < points.length; ++i) {
-                span = Math.max(span, Math.abs(points[i][0] - skeletonOrigin[0]))
-                span = Math.max(span, Math.abs(points[i][1] - skeletonOrigin[1]))
-                span = Math.max(span, Math.abs(points[i][2] - skeletonOrigin[2]))
-            }
+            var span = viewportModel ? viewportModel.sceneSpan : 1
             var scale = Math.min(width, height) * 0.34 / span * zoomFactor
 
             if (root.showGround) {

@@ -24,9 +24,11 @@ def test_viewport_controller_maps_clamped_frame_to_skeleton_data() -> None:
     viewport = ViewportController()
 
     viewport.set_motion(skeleton, motion)
+    scene_span = viewport.sceneSpan
     viewport.set_frame(100)
 
     assert viewport.frameIndex == 1
     assert viewport.jointNames == ["root", "hand"]
     assert viewport.jointParents == [-1, 0]
     assert viewport.jointPositions == [[2.0, 0.0, 0.0], [2.0, 1.0, 0.0]]
+    assert viewport.sceneSpan == scene_span

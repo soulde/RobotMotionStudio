@@ -131,15 +131,31 @@ def parse_bvh_text(text: str) -> tuple[SkeletonDefinition, SkeletonMotion]:
     frame_time = float(frame_time_match.group(1))
     if not np.isfinite(frame_time) or frame_time <= 0.0:
         raise BVHParseError("Frame Time must be finite and positive")
-    values_text = motion_text[frame_time_match.end() :]
-    values = [float(value) for value in _NUMBER.findall(values_text)]
     channel_count = sum(len(joint.channels) for joint in joints)
-    expected_value_count = frame_count * channel_count
-    if len(values) != expected_value_count:
-        raise BVHParseError(f"expected {expected_value_count} motion values, found {len(values)}")
-    value_matrix = np.asarray(values, dtype=np.float64).reshape(frame_count, channel_count)
-    if not np.isfinite(value_matrix).all():
-        raise BVHParseError("motion values must be finite")
+    rows = [
+        line.split() for line in motion_text[frame_time_match.end() :].splitlines() if line.strip()
+    ]
+    if len(rows) != frame_count:
+        raise BVHParseError(f"expected {frame_count} motion rows, found {len(rows)}")
+    values: list[list[float]] = []
+    for frame_index, row in enumerate(rows, start=1):
+        if len(row) != channel_count:
+            raise BVHParseError(
+                f"frame {frame_index} expected {channel_count} channel values, found {len(row)}"
+            )
+        parsed_row: list[float] = []
+        for token in row:
+            try:
+                value = float(token)
+            except ValueError as error:
+                raise BVHParseError(
+                    f"frame {frame_index} contains invalid value {token!r}"
+                ) from error
+            if not np.isfinite(value):
+                raise BVHParseError(f"frame {frame_index} contains non-finite values")
+            parsed_row.append(value)
+        values.append(parsed_row)
+    value_matrix = np.asarray(values, dtype=np.float64)
 
     joint_count = len(joints)
     offsets = np.asarray([joint.offset for joint in joints], dtype=np.float64)

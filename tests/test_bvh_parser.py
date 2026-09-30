@@ -55,11 +55,21 @@ def test_parser_applies_declared_rotation_order_and_forward_kinematics() -> None
 
 def test_parser_rejects_truncated_motion_rows() -> None:
     truncated = SAMPLE_BVH.rsplit("\n", 2)[0] + "\n1 0 0\n"
-    with pytest.raises(BVHParseError, match="expected 14 motion values"):
+    with pytest.raises(BVHParseError, match="frame 2 expected 7 channel values"):
         parse_bvh_text(truncated)
 
 
 def test_parser_rejects_missing_frame_time() -> None:
     malformed = SAMPLE_BVH.replace("Frame Time: 0.5\n", "")
     with pytest.raises(BVHParseError, match="Frame Time"):
+        parse_bvh_text(malformed)
+
+
+@pytest.mark.parametrize(
+    "motion_rows",
+    ["0 0 0 0 0 0 0BAD\n1 0 0 0 0 0 0", "0 0 0 0 0 0\n1 0 0 0 0 0 0 0"],
+)
+def test_parser_rejects_invalid_or_mispartitioned_motion_rows(motion_rows: str) -> None:
+    malformed = SAMPLE_BVH.split("0 0 0 0 0 0 0\n", 1)[0] + motion_rows + "\n"
+    with pytest.raises(BVHParseError, match="frame 1"):
         parse_bvh_text(malformed)

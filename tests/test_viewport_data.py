@@ -15,7 +15,7 @@ def test_viewport_controller_maps_clamped_frame_to_skeleton_data() -> None:
     positions = np.array(
         [
             [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            [[2.0, 0.0, 0.0], [2.0, 1.0, 0.0]],
+            [[2.0, 0.0, 0.0], [2.0, 3.0, 0.0]],
         ]
     )
     rotations = np.zeros((2, 2, 4))
@@ -30,5 +30,5 @@ def test_viewport_controller_maps_clamped_frame_to_skeleton_data() -> None:
     assert viewport.frameIndex == 1
     assert viewport.jointNames == ["root", "hand"]
     assert viewport.jointParents == [-1, 0]
-    assert viewport.jointPositions == [[2.0, 0.0, 0.0], [2.0, 1.0, 0.0]]
-    assert viewport.sceneSpan == scene_span
+    assert viewport.jointPositions == [[2.0, 0.0, 0.0], [2.0, 3.0, 0.0]]
+    assert viewport.sceneSpan == scene_span == 3.0

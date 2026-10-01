@@ -39,6 +39,14 @@ Item {
         property real jointRadius: 1.8
         property real rootTetherWidth: 1
         property real rootTetherDashLength: 4
+        property int rootTetherBoneIndex: {
+            var parents = viewportModel ? viewportModel.jointParents : []
+            for (var joint = 1; joint < parents.length; ++joint) {
+                if (parents[joint] === 0)
+                    return joint
+            }
+            return -1
+        }
 
         function projected(point, center, scale) {
             var x = point[0] - center[0]
@@ -115,16 +123,17 @@ Item {
             }
 
             if (root.showSkeleton && points.length > 0) {
-                var rootPoint = points[0]
-                if (Math.abs(rootPoint[0]) + Math.abs(rootPoint[1]) + Math.abs(rootPoint[2]) > 0.001) {
-                    var worldOrigin = projected([0, 0, 0], center, scale)
-                    var projectedRoot = projected(rootPoint, center, scale)
+                var tetherIndex = rootTetherBoneIndex
+                if (tetherIndex > 0 && tetherIndex < points.length) {
+                    var tetherParent = parents[tetherIndex]
+                    var tetherStart = projected(points[tetherParent], center, scale)
+                    var tetherEnd = projected(points[tetherIndex], center, scale)
                     ctx.beginPath()
                     ctx.lineWidth = rootTetherWidth
                     ctx.strokeStyle = "#687685"
                     ctx.setLineDash([rootTetherDashLength, rootTetherDashLength])
-                    ctx.moveTo(worldOrigin[0], worldOrigin[1])
-                    ctx.lineTo(projectedRoot[0], projectedRoot[1])
+                    ctx.moveTo(tetherStart[0], tetherStart[1])
+                    ctx.lineTo(tetherEnd[0], tetherEnd[1])
                     ctx.stroke()
                     ctx.setLineDash([])
                 }
@@ -136,7 +145,7 @@ Item {
                 ctx.beginPath()
                 for (var bone = 0; bone < points.length; ++bone) {
                     var parent = parents[bone]
-                    if (parent < 0)
+                    if (parent < 0 || bone === rootTetherBoneIndex)
                         continue
                     var from = projected(points[parent], center, scale)
                     var to = projected(points[bone], center, scale)

@@ -26,7 +26,7 @@ skeleton = SkeletonDefinition(
     parents=np.array([-1, 0]),
     rest_offsets=np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
 )
-positions = np.array([[[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]])
+positions = np.array([[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]])
 rotations = np.zeros((1, 2, 4))
 rotations[..., 3] = 1.0
 motion = SkeletonMotion(30.0, positions, rotations, positions, rotations)
@@ -46,6 +46,7 @@ print(json.dumps({
     "jointRadii": [items["skeletonCanvas"].property("rootJointRadius"), items["skeletonCanvas"].property("jointRadius")],
     "rootTetherWidth": items["skeletonCanvas"].property("rootTetherWidth"),
     "rootTetherDashLength": items["skeletonCanvas"].property("rootTetherDashLength"),
+    "rootTetherBoneIndex": items["skeletonCanvas"].property("rootTetherBoneIndex"),
 }))
 """
     result = subprocess.run(
@@ -69,3 +70,4 @@ print(json.dumps({
     assert values["jointRadii"] == [2.8, 1.8]
     assert values["rootTetherWidth"] == 1
     assert values["rootTetherDashLength"] == 4
+    assert values["rootTetherBoneIndex"] == 1

@@ -153,6 +153,17 @@ ApplicationWindow {
                     }
 
                     Label {
+                        objectName: "datasetStats"
+                        Layout.fillWidth: true
+                        text: "Total: " + Number(appController.datasetDurationHours).toFixed(2)
+                              + " h · " + Number(appController.datasetFrameCount).toLocaleString()
+                              + " frames"
+                        color: window.mutedColor
+                        font.pixelSize: 11
+                        visible: appController.datasetRoot.length > 0
+                    }
+
+                    Label {
                         Layout.fillWidth: true
                         Layout.topMargin: 8
                         text: "MOTIONS"

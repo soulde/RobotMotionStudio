@@ -29,6 +29,7 @@ class AppController(QObject):
     """Own dataset selection, loaded motion, and the single playback clock."""
 
     datasetRootChanged = Signal()
+    datasetStatsChanged = Signal()
     motionsChanged = Signal()
     groupedMotionsChanged = Signal()
     selectedIndexChanged = Signal()
@@ -44,6 +45,8 @@ class AppController(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._dataset_root = ""
+        self._dataset_duration_hours = 0.0
+        self._dataset_frame_count = 0
         self._all_motions: list[MotionInfo] = []
         self._visible_motions: list[MotionInfo] = []
         self._grouped_motions: list[dict[str, object]] = []
@@ -72,6 +75,12 @@ class AppController(QObject):
         self.destroyed.connect(lambda: self._executor.shutdown(wait=False, cancel_futures=True))
 
     datasetRoot = Property(str, lambda self: self._dataset_root, notify=datasetRootChanged)
+    datasetDurationHours = Property(
+        float, lambda self: self._dataset_duration_hours, notify=datasetStatsChanged
+    )
+    datasetFrameCount = Property(
+        int, lambda self: self._dataset_frame_count, notify=datasetStatsChanged
+    )
     motions = Property("QVariantList", lambda self: self._motion_maps(), notify=motionsChanged)
     groupedMotions = Property(
         "QVariantList", lambda self: self._grouped_motions, notify=groupedMotionsChanged
@@ -133,6 +142,9 @@ class AppController(QObject):
         self._scan_revision += 1
         self._load_revision += 1
         self._dataset_root = root
+        self._dataset_duration_hours = 0.0
+        self._dataset_frame_count = 0
+        self.datasetStatsChanged.emit()
         self.datasetRootChanged.emit()
         self._clear_motion()
         self._all_motions = []
@@ -327,6 +339,9 @@ class AppController(QObject):
         if revision != self._scan_revision or root != self._dataset_root:
             return
         self._all_motions = list(motions)
+        self._dataset_duration_hours = sum(motion.duration for motion in self._all_motions) / 3600.0
+        self._dataset_frame_count = sum(motion.frame_count for motion in self._all_motions)
+        self.datasetStatsChanged.emit()
         self._rebuild_visible_motions()
         self._set_status(f"Indexed {len(self._all_motions)} motions.")
         self.datasetScanned.emit()

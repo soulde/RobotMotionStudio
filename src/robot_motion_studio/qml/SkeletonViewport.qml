@@ -37,7 +37,7 @@ Item {
         property real axisCellCount: 1
         property real rootJointRadius: 2.8
         property real jointRadius: 1.8
-        property real rootTetherWidth: 1
+        property real rootTetherWidth: 2
         property real rootTetherDashLength: 4
         property int rootTetherBoneIndex: {
             var parents = viewportModel ? viewportModel.jointParents : []

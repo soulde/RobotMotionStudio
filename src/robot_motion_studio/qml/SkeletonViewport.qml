@@ -33,7 +33,7 @@ Item {
         property real zoomFactor: 1.0
         property real panX: 0
         property real panY: 0
-        property real cameraFill: 0.60
+        property real cameraFill: 0.72
         property real axisCellCount: 1
         property real rootJointRadius: 2.8
         property real jointRadius: 1.8

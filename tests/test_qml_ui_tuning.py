@@ -48,6 +48,6 @@ print(json.dumps({
     assert "<b>R</b>" in values["title"]
     assert all(32 <= height <= 40 for height in values["inputHeights"])
     assert 32 <= values["playButtonHeight"] <= 40
-    assert 0.58 <= values["cameraFill"] <= 0.62
+    assert 0.70 <= values["cameraFill"] <= 0.74
     assert values["axisCellCount"] == 1
     assert values["jointRadii"] == [2.8, 1.8]

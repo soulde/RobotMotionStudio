@@ -27,26 +27,36 @@ The parser follows the channel order declared for each joint and computes global
 | Left / Right | Previous or next frame |
 | Shift+Left / Shift+Right | Jump −5 or +5 seconds |
 | J / K / L | Reverse, pause, or play forward |
-| Home / End | First or last frame |
+| Home / End | First or last frame in the full sequence |
+| Alt+Q / Alt+W | Trim Left / Trim Right at the playhead's Tag Range |
+| Alt+E | Keep only the playhead's Tag Range in its Clip |
+| Delete | Delete the playhead's Tag Range |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / Redo |
 
 The player also provides frame stepping, reverse playback, time and zero-based frame entry, and speeds from 0.1× to 4×. Time entry accepts seconds (`12.5`) or minutes and seconds (`00:12.500`). Invalid input leaves the current position unchanged.
 
-In the viewport, left-drag orbits, right-drag pans, and the wheel zooms. Follow Root keeps the root joint centered. The timeline seeks on click or drag, pans with Shift+drag or the middle mouse button, zooms with the wheel or the −/+ buttons, and returns to the full active segment with Fit Segment.
+In the viewport, left-drag orbits, right-drag pans, and the wheel zooms. Follow Root keeps the root joint centered. The timeline seeks on click or drag, pans with Shift+drag or the middle mouse button, and zooms with the wheel or the −/+ buttons. **Fit Timeline** shows the whole sequence; **Fit Clip** frames the selected Clip without changing its position in that sequence.
 
 ## Projects and timeline editing
 
-Choose **New** in the custom title bar and select a dataset folder to create a project. Each `.rmsproj` project refers to one dataset root and can store edits for multiple motions in that dataset. Use **Open**, **Save**, and **Save As** in the title bar to manage project files. If the dataset has moved, Open asks you to locate its new folder. New, Open, and closing the app offer Save / Discard / Cancel when the project has unsaved changes.
+Choosing a dataset automatically creates a dirty **New Project** bound to that folder. You can also use **New** in the custom title bar to start another project. Each `.rmsproj` project refers to one dataset root and can store edits for multiple motions in that dataset. Use **Open**, **Save**, and **Save As** in the title bar to manage project files. If the dataset has moved, Open asks you to locate its new folder. New, Open, and closing the app offer Save / Discard / Cancel when the project has unsaved changes. Project files use format version 2; version 1 files are reported as unsupported and are not migrated.
 
-Editing is non-destructive: the project stores frame ranges into the original BVH files, and does not modify those files. Select a motion, mark an In and Out point with the timeline handles or the I/O keys, then use Trim Left, Trim Right, Trim to Selection, or Delete Range. Delete Range ripple-removes the selected frames from the active segment. Split divides the active segment at the playhead while retaining all frames; the clip lane displays the resulting rounded clip blocks separately. Click a block (or use the segment selector) to make it active. Delete Clip removes the selected block (at least one segment is kept), and Export Clip writes that active block. Selecting a segment starts its local playback at frame 0; use Fit Segment to frame its full duration. Undo and Redo cover edits in the current session; this history is not persisted when the project closes.
+Editing is non-destructive: the project stores ordered references to source-frame spans and clip-local Tags; it never rewrites or copies source BVH pose data. All Clips play as one continuous sequence, and the ruler, playhead, frame counter, and Clip blocks share the same global frame coordinate. The Clip selected for Delete/Export is independent of the Clip currently under the playhead.
 
-Use **Export Clip** to write the active segment to a separate BVH file. Export preserves the source hierarchy, channel layout, frame time, and selected raw motion rows. The source motion remains unchanged, and exporting over the source file is rejected.
+Each Clip has implicit start/end boundaries. Adding a Tag at an interior playhead boundary divides that Clip into half-open Tag Ranges; Tags and Ranges never cross Clip boundaries. Use the playback-row **+ Tag**, **Previous Tag**, and **Next Tag** controls to create or navigate Tags. Range actions operate on the Tag Range containing the playhead: Trim Left keeps that range and later frames, Trim Right keeps earlier frames and that range, Trim to Selection keeps only that range, and Delete removes it and ripples later frames left. If a range edit would empty its Clip, use Delete Clip instead.
+
+**Split** divides the Clip under the playhead at that frame boundary. The left result keeps the original Clip ID; the right result gets a new ID and becomes selected. Click a Clip block to select it and seek into it. **Delete Clip** and **Export Clip** act on the selected block, not necessarily the Clip under the playhead. At least one Clip must remain. Undo and Redo cover edits in the current session; this history is not persisted when the project closes.
+
+Use **Export Clip** to write the selected Clip to a separate BVH file. Export preserves the source hierarchy, channel layout, frame time, and referenced raw motion rows. The source motion remains unchanged, and exporting over the source file is rejected.
 
 Editing shortcuts are disabled while a text field has focus:
 
 | Key | Action |
 | --- | --- |
-| I / O | Set In / Out at the playhead |
-| Delete | Remove the selected frame range |
+| Alt+Q | Trim Left at the playhead's Tag Range |
+| Alt+W | Trim Right at the playhead's Tag Range |
+| Alt+E | Trim to Selection at the playhead's Tag Range |
+| Delete | Delete the playhead's Tag Range |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / Redo |
 
 ## Development checks

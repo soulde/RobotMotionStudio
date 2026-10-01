@@ -45,6 +45,15 @@ class TimelineViewModel(QObject):
         self.rangeChanged.emit()
 
     @Slot(float, float)
+    def fit_range(self, start_time: float, duration: float) -> None:
+        """Fit a subrange while preserving its absolute timeline position."""
+        if not math.isfinite(start_time) or not math.isfinite(duration) or duration <= 0.0:
+            raise ValueError("fit range must have a finite start and positive duration")
+        self._visible_start = min(max(0.0, start_time), self._clip_duration)
+        self._visible_duration = min(duration, self._clip_duration - self._visible_start)
+        self.rangeChanged.emit()
+
+    @Slot(float, float)
     def zoom(self, factor: float, anchor_fraction: float) -> None:
         if not math.isfinite(factor) or factor <= 0.0:
             raise ValueError("zoom factor must be finite and positive")

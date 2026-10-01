@@ -26,14 +26,9 @@ class RMSProject:
     dataset_root: Path
     motions: Mapping[str, MotionEditState] = field(default_factory=dict)
     active_motion: str | None = None
-    active_segment: str | None = None
+    active_clip: str | None = None
     project_path: Path | None = None
     dirty: bool = False
-
-    @property
-    def active_clip(self) -> str | None:
-        """Selected Clip name used by the v2 project format."""
-        return self.active_segment
 
     def __post_init__(self) -> None:
         dataset_root = Path(self.dataset_root).expanduser()
@@ -48,8 +43,8 @@ class RMSProject:
         object.__setattr__(self, "motions", MappingProxyType(motions))
         if self.active_motion is not None:
             _validate_motion_key(self.active_motion)
-        if self.active_segment is not None and not self.active_segment.strip():
-            raise ValueError("active_segment must not be empty")
+        if self.active_clip is not None and not self.active_clip.strip():
+            raise ValueError("active_clip must not be empty")
         if self.project_path is not None:
             path = Path(self.project_path).expanduser()
             object.__setattr__(self, "project_path", path.resolve(strict=False))
@@ -87,7 +82,7 @@ def load_project(path: Path) -> RMSProject:
             dataset_root=Path(dataset_value),
             motions=motions,
             active_motion=active_motion,
-            active_segment=active_clip,
+            active_clip=active_clip,
             project_path=project_path,
             dirty=False,
         )

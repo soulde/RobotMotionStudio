@@ -9,18 +9,18 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-import numpy as np
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 from PySide6.QtWidgets import QFileDialog
 
 from robot_motion_studio.core.edit_commands import EditCommandStack
 from robot_motion_studio.core.editing import (
-    ClipSegment,
-    FrameRange,
+    Clip,
     MotionEditState,
-    delete_segment,
-    delete_selection,
-    split_at_playhead,
+    SourceFrameRange,
+    add_tag,
+    delete_clip,
+    delete_range,
+    tag_range_at,
     trim_left,
     trim_right,
     trim_to_selection,
@@ -39,6 +39,7 @@ from robot_motion_studio.core.project import (
     save_project,
 )
 from robot_motion_studio.core.timecode import parse_time_input
+from robot_motion_studio.core.timeline_sequence import TimelineSequence
 from robot_motion_studio.dataset.adapters.soma_bvh import export_bvh_clip, parse_bvh
 from robot_motion_studio.dataset.scanner import filter_motions, scan_dataset
 from robot_motion_studio.timeline import TimelineViewModel
@@ -73,6 +74,8 @@ class AppController(QObject):
         self._project: RMSProject | None = None
         self._source_motion: SkeletonMotion | None = None
         self._active_edit_state: MotionEditState | None = None
+        self._sequence: TimelineSequence | None = None
+        self._display_source_frame = 0
         self._active_edit_is_stale = False
         self._active_motion_key = ""
         self._edit_history: dict[str, EditCommandStack[MotionEditState]] = {}
@@ -128,6 +131,30 @@ class AppController(QObject):
     )
     editSegments = Property(
         "QVariantList", lambda self: self._segment_maps(), notify=editStateChanged
+    )
+    clips = Property("QVariantList", lambda self: self._clip_maps(), notify=editStateChanged)
+    selectedClipId = Property(str, lambda self: self._selected_clip_id(), notify=editStateChanged)
+    playheadClipId = Property(
+        str,
+        lambda self: self._playhead_location().clip_id if self._playhead_location() else "",
+        notify=playbackStateChanged,
+    )
+    playheadClipFrame = Property(
+        int,
+        lambda self: self._playhead_location().clip_frame if self._playhead_location() else 0,
+        notify=playbackStateChanged,
+    )
+    activeRangeStart = Property(
+        int, lambda self: self._active_range_bounds()[0], notify=playbackStateChanged
+    )
+    activeRangeEnd = Property(
+        int, lambda self: self._active_range_bounds()[1], notify=playbackStateChanged
+    )
+    canGoToPreviousTag = Property(
+        bool, lambda self: self._can_navigate_tag(-1), notify=playbackStateChanged
+    )
+    canGoToNextTag = Property(
+        bool, lambda self: self._can_navigate_tag(1), notify=playbackStateChanged
     )
     inFrame = Property(
         int,
@@ -298,7 +325,9 @@ class AppController(QObject):
         try:
             count = export_bvh_clip(
                 source_path,
-                self._active_edit_state.active_segment.source_ranges,
+                self._active_edit_state.clip(
+                    self._active_edit_state.selected_clip_id
+                ).source_ranges,
                 Path(path).expanduser(),
             )
         except (OSError, ValueError) as error:
@@ -310,6 +339,10 @@ class AppController(QObject):
     @Slot(str)
     def set_dataset_root(self, path: str) -> None:
         root_path = Path(path).expanduser().resolve(strict=False)
+        if self._project is None:
+            self._project = RMSProject(dataset_root=root_path, dirty=True)
+            self._restore_project_selection = False
+            self.projectChanged.emit()
         if self._project is not None and root_path != self._project.dataset_root:
             self._set_status("Use New Project to work with a different dataset.")
             return
@@ -412,39 +445,71 @@ class AppController(QObject):
 
     @Slot()
     def trim_left(self) -> None:
-        self._execute_edit(trim_left, "Trimmed left")
+        self._edit_at_playhead(trim_left, "Trimmed left")
 
     @Slot()
     def trim_right(self) -> None:
-        self._execute_edit(trim_right, "Trimmed right")
+        self._edit_at_playhead(trim_right, "Trimmed right")
 
     @Slot()
     def trim_to_selection(self) -> None:
-        self._execute_edit(trim_to_selection, "Trimmed to selection")
+        self._edit_at_playhead(trim_to_selection, "Trimmed to selection")
 
     @Slot()
     def delete_selection(self) -> None:
-        self._execute_edit(delete_selection, "Deleted selected frames")
+        self.delete_range()
+
+    @Slot()
+    def delete_range(self) -> None:
+        self._edit_at_playhead(delete_range, "Deleted Tag Range")
+
+    @Slot()
+    def add_tag(self) -> None:
+        location = self._playhead_location()
+        state = self._active_edit_state
+        if location is None or state is None:
+            return
+        try:
+            updated = add_tag(state, location.clip_id, location.clip_frame)
+        except ValueError as error:
+            self._set_status(str(error))
+            return
+        self._record_edit(state, updated, "Added Tag")
+
+    @Slot()
+    def previous_tag(self) -> None:
+        self._navigate_tag(-1)
+
+    @Slot()
+    def next_tag(self) -> None:
+        self._navigate_tag(1)
 
     @Slot()
     def delete_active_segment(self) -> None:
+        self.delete_clip()
+
+    @Slot()
+    def delete_clip(self) -> None:
         state = self._active_edit_state
         if state is None:
             return
         try:
-            updated = delete_segment(state, state.active_segment_id)
+            updated = delete_clip(state, state.selected_clip_id)
         except ValueError as error:
             self._set_status(str(error))
             return
-        self._record_edit(state, updated, "Deleted clip segment")
+        self._record_edit(state, updated, "Deleted Clip")
 
     @Slot()
     def split_at_playhead(self) -> None:
         state = self._active_edit_state
-        if state is None:
+        location = self._playhead_location()
+        if state is None or location is None:
             return
         try:
-            updated = split_at_playhead(state, self.currentFrame)
+            from robot_motion_studio.core.editing import split_clip_at
+
+            updated = split_clip_at(state, location.clip_id, location.clip_frame)
         except ValueError as error:
             self._set_status(str(error))
             return
@@ -452,14 +517,18 @@ class AppController(QObject):
 
     @Slot(str, result=bool)
     def select_segment(self, segment_id: str) -> bool:
+        return self.select_clip(segment_id)
+
+    @Slot(str, result=bool)
+    def select_clip(self, clip_id: str) -> bool:
         state = self._active_edit_state
-        if state is None or not any(segment.segment_id == segment_id for segment in state.segments):
+        if state is None or not any(clip.clip_id == clip_id for clip in state.clips):
             return False
-        if state.active_segment_id == segment_id:
+        if state.selected_clip_id == clip_id:
             return True
         updated = replace(
             state,
-            active_segment_id=segment_id,
+            active_segment_id=clip_id,
             in_frame=None,
             out_frame=None,
         )
@@ -701,12 +770,12 @@ class AppController(QObject):
         elif (
             self._project is not None
             and self._project.active_motion == self._active_motion_key
-            and self._project.active_segment
+            and self._project.active_clip
             and any(
-                segment.segment_id == self._project.active_segment for segment in state.segments
+                clip.clip_id == self._project.active_clip for clip in state.clips
             )
         ):
-            state = replace(state, active_segment_id=self._project.active_segment)
+            state = replace(state, active_segment_id=self._project.active_clip)
         self._active_edit_state = state
         self._active_edit_is_stale = stale_edit
         if stale_edit:
@@ -825,9 +894,9 @@ class AppController(QObject):
         }
 
     def _joint_positions(self) -> list[list[float]]:
-        if self._motion is None or self._playback_snapshot is None:
+        if self._source_motion is None:
             return []
-        return self._motion.global_positions[self._playback_snapshot.current_frame].tolist()
+        return self._source_motion.global_positions[self._display_source_frame].tolist()
 
     def _execute_edit(
         self, operation: Callable[[MotionEditState], MotionEditState], status: str
@@ -846,42 +915,50 @@ class AppController(QObject):
             return
         self._record_edit(state, updated, status)
 
+    def _edit_at_playhead(self, operation, status: str) -> None:
+        state = self._active_edit_state
+        location = self._playhead_location()
+        if state is None or location is None:
+            return
+        self._execute_edit(
+            lambda current: operation(current, location.clip_id, location.clip_frame), status
+        )
+
     def _record_edit(self, before: MotionEditState, after: MotionEditState, status: str) -> None:
         if before == after:
             return
+        old_location = (
+            self._sequence.locate_frame(self.currentFrame)
+            if self._sequence is not None and self.totalFrames
+            else None
+        )
         self._history().execute(before, after)
         self._active_edit_state = after
         self._active_edit_is_stale = False
         self._persist_active_edit_state(dirty=True)
         self._install_active_segment()
+        if old_location is not None and self._sequence is not None and self._clock is not None:
+            target = self._frame_for_source(old_location.source_frame)
+            self._clock.seek_frame(
+                target
+                if target is not None
+                else min(old_location.sequence_frame, self.totalFrames - 1)
+            )
+            self._emit_playback()
         self.editStateChanged.emit()
         self._set_status(status)
 
     def _install_active_segment(self) -> None:
         if self._source_motion is None or self._skeleton is None or self._active_edit_state is None:
             return
-        segment = self._active_edit_state.active_segment
-        source_indices = np.fromiter(
-            (
-                source_frame
-                for source_range in segment.source_ranges
-                for source_frame in range(source_range.start_frame, source_range.end_frame)
-            ),
-            dtype=np.intp,
-            count=segment.frame_count,
-        )
-        source = self._source_motion
-        self._motion = SkeletonMotion(
-            fps=source.fps,
-            local_positions=source.local_positions[source_indices],
-            local_rotations=source.local_rotations[source_indices],
-            global_positions=source.global_positions[source_indices],
-            global_rotations=source.global_rotations[source_indices],
-        )
+        self._sequence = TimelineSequence(self._active_edit_state.clips)
+        self._motion = self._source_motion
         self._timer.stop()
-        self._clock = PlaybackClock(self._motion.fps, self._motion.frame_count)
+        self._clock = PlaybackClock(self._motion.fps, self._sequence.frame_count)
         self._viewport.set_motion(self._skeleton, self._motion)
-        self._timeline_view.set_clip(self._motion.duration, self._motion.fps)
+        self._timeline_view.set_clip(
+            self._sequence.frame_count / self._motion.fps, self._motion.fps
+        )
         self._emit_playback()
 
     def _persist_active_edit_state(self, *, dirty: bool) -> None:
@@ -898,8 +975,8 @@ class AppController(QObject):
             self._project,
             motions=motions,
             active_motion=self._active_motion_key,
-            active_segment=(
-                self._project.active_segment
+            active_clip=(
+                self._project.active_clip
                 if self._active_edit_is_stale
                 and self._project.active_motion == self._active_motion_key
                 else self._active_edit_state.active_segment_id
@@ -915,11 +992,11 @@ class AppController(QObject):
             return
         state = self._project.motions.get(key)
         segment_id = state.active_segment_id if state is not None else "clip-1"
-        if self._project.active_motion != key or self._project.active_segment != segment_id:
+        if self._project.active_motion != key or self._project.active_clip != segment_id:
             self._project = replace(
                 self._project,
                 active_motion=key,
-                active_segment=segment_id,
+                active_clip=segment_id,
                 dirty=True,
             )
             self.projectChanged.emit()
@@ -939,7 +1016,7 @@ class AppController(QObject):
 
     def _project_name(self) -> str:
         if self._project is None or self._project.project_path is None:
-            return "Untitled Project" if self._project is not None else "No Project"
+            return "New Project" if self._project is not None else "No Project"
         return self._project.project_path.stem
 
     def _history(self) -> EditCommandStack[MotionEditState]:
@@ -958,23 +1035,100 @@ class AppController(QObject):
             for index, segment in enumerate(self._active_edit_state.segments)
         ]
 
+    def _clip_maps(self) -> list[dict[str, object]]:
+        if self._active_edit_state is None or self._sequence is None:
+            return []
+        return [
+            {
+                "id": clip.clip_id,
+                "name": f"Clip {index + 1}",
+                "start": self._sequence.clip_start(clip.clip_id),
+                "frameCount": clip.frame_count,
+                "tags": list(clip.tags),
+                "selected": clip.clip_id == self._active_edit_state.selected_clip_id,
+            }
+            for index, clip in enumerate(self._active_edit_state.clips)
+        ]
+
+    def _selected_clip_id(self) -> str:
+        return self._active_edit_state.selected_clip_id if self._active_edit_state else ""
+
+    def _playhead_location(self):
+        if self._sequence is None or self._playback_snapshot is None:
+            return None
+        frame = min(self._playback_snapshot.current_frame, self._sequence.frame_count - 1)
+        return self._sequence.locate_frame(frame)
+
+    def _active_range_bounds(self) -> tuple[int, int]:
+        location = self._playhead_location()
+        if location is None or self._active_edit_state is None or self._sequence is None:
+            return (0, 0)
+        clip = self._active_edit_state.clip(location.clip_id)
+        tag_range = tag_range_at(clip, location.clip_frame)
+        start = self._sequence.clip_start(clip.clip_id)
+        return (start + tag_range.start_frame, start + tag_range.end_frame)
+
+    def _tag_frames(self) -> list[int]:
+        if self._active_edit_state is None or self._sequence is None:
+            return []
+        return [
+            self._sequence.clip_start(clip.clip_id) + tag
+            for clip in self._active_edit_state.clips
+            for tag in clip.tags
+        ]
+
+    def _can_navigate_tag(self, direction: int) -> bool:
+        frame = self.currentFrame
+        tags = self._tag_frames()
+        return (
+            any(tag < frame for tag in tags) if direction < 0 else any(tag > frame for tag in tags)
+        )
+
+    def _navigate_tag(self, direction: int) -> None:
+        frame = self.currentFrame
+        tags = self._tag_frames()
+        candidates = (
+            [tag for tag in tags if tag < frame]
+            if direction < 0
+            else [tag for tag in tags if tag > frame]
+        )
+        if candidates:
+            self.seek_frame(max(candidates) if direction < 0 else min(candidates))
+
+    def _frame_for_source(self, source_frame: int) -> int | None:
+        if self._sequence is None:
+            return None
+        for frame in range(self._sequence.frame_count):
+            if self._sequence.locate_frame(frame).source_frame == source_frame:
+                return frame
+        return None
+
+    @Slot()
+    def fit_selected_clip(self) -> None:
+        if self._active_edit_state is None or self._sequence is None or self.fps <= 0:
+            return
+        clip = self._active_edit_state.clip(self._active_edit_state.selected_clip_id)
+        self._timeline_view.fit_range(
+            self._sequence.clip_start(clip.clip_id) / self.fps,
+            clip.frame_count / self.fps,
+        )
+
     @staticmethod
     def _default_edit_state(motion: SkeletonMotion) -> MotionEditState:
         return MotionEditState(
             source_frame_count=motion.frame_count,
             fps=motion.fps,
-            segments=(ClipSegment("clip-1", (FrameRange(0, motion.frame_count),)),),
-            active_segment_id="clip-1",
+            clips=(Clip("clip-1", (SourceFrameRange(0, motion.frame_count),)),),
+            selected_clip_id="clip-1",
         )
 
     @staticmethod
     def _is_default_edit_state(state: MotionEditState) -> bool:
         return (
-            len(state.segments) == 1
-            and state.active_segment_id == "clip-1"
-            and state.active_segment.source_ranges == (FrameRange(0, state.source_frame_count),)
-            and state.in_frame is None
-            and state.out_frame is None
+            len(state.clips) == 1
+            and state.selected_clip_id == "clip-1"
+            and state.clips[0].source_ranges == (SourceFrameRange(0, state.source_frame_count),)
+            and not state.clips[0].tags
         )
 
     def _incompatible_project_motions(self) -> list[str]:
@@ -995,11 +1149,18 @@ class AppController(QObject):
     def _emit_playback(self, state: PlaybackState | None = None) -> None:
         if self._clock is not None:
             self._playback_snapshot = state if state is not None else self._clock.state
-            self._viewport.set_frame(self._playback_snapshot.current_frame)
+            location = (
+                self._sequence.locate_frame(self._playback_snapshot.current_frame)
+                if self._sequence is not None
+                else None
+            )
+            self._display_source_frame = location.source_frame if location else 0
+            self._viewport.set_frame(self._display_source_frame)
         else:
             self._playback_snapshot = None
         self.playbackStateChanged.emit()
         self.skeletonFrameChanged.emit()
+        self.editStateChanged.emit()
 
     def _set_status(self, message: str) -> None:
         self._status_message = message

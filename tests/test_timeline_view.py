@@ -24,3 +24,13 @@ def test_timeline_range_maps_pointer_and_clamps_pan_and_zoom() -> None:
     timeline.fit_clip()
     assert timeline.visibleStart == 0.0
     assert timeline.visibleEnd == 10.0
+
+
+def test_fit_range_keeps_selected_clip_at_its_sequence_position() -> None:
+    timeline = TimelineViewModel()
+    timeline.set_clip(12.0, 10.0)
+
+    timeline.fit_range(4.0, 3.0)
+
+    assert timeline.visibleStart == 4.0
+    assert timeline.visibleEnd == 7.0

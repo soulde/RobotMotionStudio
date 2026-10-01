@@ -39,7 +39,7 @@ def _project(dataset_root: Path, *, dirty: bool = True) -> RMSProject:
             "run/sprint.bvh": _motion_state(20, clip_id="sprint-part", tags=()),
         },
         active_motion="walk/forward.bvh",
-        active_segment="clip-1",
+        active_clip="clip-1",
         dirty=dirty,
     )
 

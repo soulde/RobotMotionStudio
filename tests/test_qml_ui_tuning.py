@@ -229,7 +229,7 @@ print(json.dumps({
     assert values["maximizeToggled"]
     assert values["restoreToggled"]
     assert values["minimizeToggled"]
-    assert values["unboundDatasetSelectEnabled"]
+    assert not values["unboundDatasetSelectEnabled"]
     assert values["boundDatasetSelectDisabled"]
     assert not values["noSelectionCanTrim"]
     assert values["selectionCanTrim"]
@@ -243,8 +243,8 @@ print(json.dumps({
     assert values["inShortcutDisabledForTextFocus"]
     assert values["splitSegmentCount"] == 2
     assert values["deleteClipEnabled"]
-    assert values["selectedSegmentFrameCount"] == 2
-    assert values["selectedSegmentStartFrame"] == 0
+    assert values["selectedSegmentFrameCount"] == 3
+    assert values["selectedSegmentStartFrame"] == 1
     assert values["selectedSegmentViewStart"] == 0
     assert values["selectedSegmentFirstRootX"] == 1.0
     assert values["deleteClipDisabledForLast"]

@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from robot_motion_studio.core.editing import FrameRange
+from robot_motion_studio.core.editing import SourceFrameRange
 from robot_motion_studio.core.models import SkeletonDefinition, SkeletonMotion
 
 FloatArray = NDArray[np.float64]
@@ -58,7 +58,7 @@ def parse_bvh(path: Path) -> tuple[SkeletonDefinition, SkeletonMotion]:
 
 def export_bvh_clip(
     source_path: Path,
-    source_ranges: Sequence[FrameRange],
+    source_ranges: Sequence[SourceFrameRange],
     destination: Path,
 ) -> int:
     """Write selected original BVH frames without a lossy pose conversion."""
@@ -71,8 +71,8 @@ def export_bvh_clip(
     ranges = tuple(source_ranges)
     if not ranges:
         raise BVHParseError("export requires at least one source frame range")
-    if any(not isinstance(frame_range, FrameRange) for frame_range in ranges):
-        raise BVHParseError("source_ranges must contain FrameRange values")
+    if any(not isinstance(frame_range, SourceFrameRange) for frame_range in ranges):
+        raise BVHParseError("source_ranges must contain SourceFrameRange values")
     previous_end = -1
     for frame_range in ranges:
         if frame_range.start_frame < previous_end:

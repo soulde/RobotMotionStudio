@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from robot_motion_studio.core import editing
 from robot_motion_studio.core.editing import (
     ClipSegment,
     FrameRange,
@@ -153,3 +154,137 @@ def test_motion_state_rejects_non_integer_counts_and_boolean_fps(
             segments=(ClipSegment("clip-1", (FrameRange(0, 3),)),),
             active_segment_id="clip-1",
         )
+
+
+def test_clip_local_tags_define_half_open_ranges_across_source_gaps() -> None:
+    source_range = getattr(editing, "SourceFrameRange", None)
+    clip_type = getattr(editing, "Clip", None)
+    tag_range_at = getattr(editing, "tag_range_at", None)
+    assert source_range is not None and clip_type is not None and tag_range_at is not None
+
+    clip = clip_type(
+        "walk-a",
+        (source_range(0, 3), source_range(7, 10)),
+        tags=(2, 4),
+    )
+
+    assert clip.frame_count == 6
+    assert [clip.source_frame_at(frame) for frame in range(6)] == [0, 1, 2, 7, 8, 9]
+    assert tag_range_at(clip, 1) == editing.TagRange(0, 2)
+    assert tag_range_at(clip, 2) == editing.TagRange(2, 4)
+    assert tag_range_at(clip, 4) == editing.TagRange(4, 6)
+
+
+def test_adding_a_clip_tag_ignores_duplicate_and_implicit_edges() -> None:
+    source_range = getattr(editing, "SourceFrameRange", None)
+    clip_type = getattr(editing, "Clip", None)
+    state_type = getattr(editing, "MotionEditState", None)
+    add_tag = getattr(editing, "add_tag", None)
+    assert source_range is not None and clip_type is not None and add_tag is not None
+
+    state = state_type(
+        source_frame_count=8,
+        fps=30.0,
+        clips=(clip_type("walk-a", (source_range(0, 8),)),),
+        selected_clip_id="walk-a",
+    )
+
+    tagged = add_tag(state, "walk-a", 3)
+    assert tagged.clips[0].tags == (3,)
+    assert add_tag(tagged, "walk-a", 3) is tagged
+    assert add_tag(tagged, "walk-a", 0) is tagged
+    assert add_tag(tagged, "walk-a", 8) is tagged
+
+
+def test_tag_range_edits_keep_clip_local_source_order_and_rebase_tags() -> None:
+    source_range = getattr(editing, "SourceFrameRange", None)
+    clip_type = getattr(editing, "Clip", None)
+    state_type = getattr(editing, "MotionEditState", None)
+    trim_left_new = getattr(editing, "trim_left", None)
+    trim_right_new = getattr(editing, "trim_right", None)
+    trim_selection_new = getattr(editing, "trim_to_selection", None)
+    delete_range_new = getattr(editing, "delete_range", None)
+    assert all(
+        value is not None
+        for value in (
+            source_range,
+            clip_type,
+            state_type,
+            trim_left_new,
+            trim_right_new,
+            trim_selection_new,
+            delete_range_new,
+        )
+    )
+
+    state = state_type(
+        source_frame_count=12,
+        fps=30.0,
+        clips=(
+            clip_type(
+                "walk-a",
+                (source_range(0, 3), source_range(7, 12)),
+                tags=(2, 5),
+            ),
+        ),
+        selected_clip_id="walk-a",
+    )
+    # The active tag range is [2, 5) in the concatenated Clip-local sequence.
+    assert trim_left_new(state, "walk-a", 3).clips[0].source_ranges == (
+        source_range(2, 3),
+        source_range(7, 12),
+    )
+    assert trim_left_new(state, "walk-a", 3).clips[0].tags == (3,)
+    assert trim_right_new(state, "walk-a", 3).clips[0].source_ranges == (
+        source_range(0, 3),
+        source_range(7, 9),
+    )
+    assert trim_selection_new(state, "walk-a", 3).clips[0].source_ranges == (
+        source_range(2, 3),
+        source_range(7, 9),
+    )
+    deleted = delete_range_new(state, "walk-a", 3).clips[0]
+    assert deleted.source_ranges == (source_range(0, 2), source_range(9, 12))
+    assert deleted.tags == ()
+
+
+def test_split_preserves_tags_on_each_clip_and_selects_the_right_clip() -> None:
+    source_range = getattr(editing, "SourceFrameRange", None)
+    clip_type = getattr(editing, "Clip", None)
+    state_type = getattr(editing, "MotionEditState", None)
+    split_new = getattr(editing, "split_clip_at", None)
+    assert source_range is not None and clip_type is not None and split_new is not None
+
+    state = state_type(
+        source_frame_count=12,
+        fps=30.0,
+        clips=(clip_type("walk-a", (source_range(0, 12),), tags=(3, 6, 9)),),
+        selected_clip_id="walk-a",
+    )
+
+    result = split_new(state, "walk-a", 6)
+
+    assert len(result.clips) == 2
+    assert result.clips[0].source_ranges == (source_range(0, 6),)
+    assert result.clips[0].tags == (3,)
+    assert result.clips[1].source_ranges == (source_range(6, 12),)
+    assert result.clips[1].tags == (3,)
+    assert result.selected_clip_id == result.clips[1].clip_id
+    assert sum(clip.frame_count for clip in result.clips) == 12
+
+
+def test_deleting_range_that_would_empty_clip_is_rejected() -> None:
+    source_range = getattr(editing, "SourceFrameRange", None)
+    clip_type = getattr(editing, "Clip", None)
+    state_type = getattr(editing, "MotionEditState", None)
+    delete_range_new = getattr(editing, "delete_range", None)
+    assert source_range is not None and clip_type is not None and delete_range_new is not None
+
+    state = state_type(
+        source_frame_count=4,
+        fps=30.0,
+        clips=(clip_type("walk-a", (source_range(0, 4),)),),
+        selected_clip_id="walk-a",
+    )
+    with pytest.raises(ValueError, match="empty Clip"):
+        delete_range_new(state, "walk-a", 1)

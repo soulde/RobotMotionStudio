@@ -42,16 +42,16 @@
 - Replace ambiguous `FrameRange` with `SourceFrameRange(start_frame: int, end_frame: int)` for half-open source-file references.
 - Add `TagRange(start_frame: int, end_frame: int)` for half-open Clip-local logical edit ranges.
 - Add `Clip(clip_id: str, source_ranges: tuple[SourceFrameRange, ...], tags: tuple[int, ...] = ())` with `frame_count`, `source_frame_at(frame: int)`, and `source_ranges_for_logical_range(start: int, end: int)`.
-- Change `MotionEditState` to hold `clips`, `selected_clip_id`, `source_frame_count`, and `fps`; remove In/Out selection fields.
+- Change `MotionEditState` to hold `clips`, `selected_clip_id`, `source_frame_count`, and `fps`; keep temporary Python compatibility aliases/In/Out properties only until Task 4 updates existing consumers. The v2 project schema must omit them.
 - Add pure operations `tag_range_at(clip: Clip, frame: int) -> TagRange`, `add_tag(state: MotionEditState, clip_id: str, boundary: int) -> MotionEditState`, `trim_left(state: MotionEditState, clip_id: str, frame: int) -> MotionEditState`, `trim_right(state: MotionEditState, clip_id: str, frame: int) -> MotionEditState`, `trim_to_selection(state: MotionEditState, clip_id: str, frame: int) -> MotionEditState`, `delete_range(state: MotionEditState, clip_id: str, frame: int) -> MotionEditState`, `split_clip_at(state: MotionEditState, clip_id: str, frame: int) -> MotionEditState`, and `delete_clip(state: MotionEditState, clip_id: str) -> MotionEditState`.
 - Update BVH export typing to accept `Sequence[SourceFrameRange]`; exported source-row behavior remains byte-preserving apart from the frame count.
 
 - [ ] **Step 1: Write failing model tests** for source-span validation/mapping, Tag validation and implicit Clip edges, range lookup on/between Tags, duplicate/edge Tag no-op, each range operation, tag rebasing/removal, split Tag redistribution/right Clip selection, and last-Clip/empty-Clip rejection.
 - [ ] **Step 2: Run focused tests and verify expected failures** with `uv run --extra dev pytest -q tests/test_editing.py tests/test_bvh_parser.py`.
-- [ ] **Step 3: Implement immutable `SourceFrameRange`, `TagRange`, `Clip`, and `MotionEditState`** in `core/editing.py`; migrate pure operations without writing to source arrays/files.
+- [ ] **Step 3: Implement immutable `SourceFrameRange`, `TagRange`, `Clip`, and `MotionEditState`** in `core/editing.py`; migrate pure operations without writing to source arrays/files. Keep temporary old Python aliases so the pre-migration project/controller continue to work during Tasks 1–3.
 - [ ] **Step 4: Implement the new range/tag operations** by translating Clip-local logical boundaries through `Clip.source_ranges_for_logical_range`; keep surviving source frames ordered and rebase only surviving local Tags.
 - [ ] **Step 5: Update exporter annotations and imports** to use `SourceFrameRange` without changing raw-row export semantics.
-- [ ] **Step 6: Run focused tests and commit** with `feat(editing): model clip-local tags and ranges`.
+- [ ] **Step 6: Run focused tests and the complete existing suite**, then commit with `feat(editing): model clip-local tags and ranges`.
 
 ### Task 2: Unified timeline sequence mapping
 
@@ -98,6 +98,7 @@
 - Expose `clips` (each map includes its global sequence start plus local Tag boundaries), `selectedClipId`, `playheadClipId`, `playheadClipFrame`, `activeRangeStart`, `activeRangeEnd` (global sequence boundaries), `canGoToPreviousTag`, and `canGoToNextTag` as Qt properties/signals suitable for QML.
 - Add controller slots `add_tag()`, `previous_tag()`, `next_tag()`, `trim_to_selection()`, `delete_range()`, `delete_clip()`, and `export_clip(path)` using the selected/playhead ownership rules in the spec.
 - Use one `PlaybackClock(fps, TimelineSequence.frame_count)` per active source motion. Keep parsed full-source arrays installed in the viewport and map each sequence frame to its source frame on seek/tick.
+- Remove Task 1's temporary `FrameRange` / `ClipSegment` and In/Out compatibility APIs after project/controller consumers and tests use Clip/Tag APIs.
 - When no project is open, `set_dataset_root()` creates one dirty New Project bound to that root before scanning and displays its name as `New Project`. Explicit New/Open behavior remains intact.
 - Add `TimelineViewModel.fit_range(start_time: float, duration: float)`; Fit Timeline remains `fit_clip()` over the whole sequence, while Fit Clip calls `fit_range` for the selected Clip's global interval.
 

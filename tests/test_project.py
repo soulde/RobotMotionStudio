@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from robot_motion_studio.core.editing import ClipSegment, FrameRange, MotionEditState
+from robot_motion_studio.core.editing import Clip, MotionEditState, SourceFrameRange
 from robot_motion_studio.core.project import (
     ProjectFileError,
     RMSProject,
@@ -17,16 +17,15 @@ from robot_motion_studio.core.project import (
 def _motion_state(
     source_frame_count: int = 10,
     *,
-    segment_id: str = "clip-1",
-    ranges: tuple[FrameRange, ...] | None = None,
+    clip_id: str = "clip-1",
+    ranges: tuple[SourceFrameRange, ...] | None = None,
+    tags: tuple[int, ...] = (2, 4),
 ) -> MotionEditState:
     return MotionEditState(
         source_frame_count=source_frame_count,
         fps=30.0,
-        segments=(ClipSegment(segment_id, ranges or (FrameRange(0, source_frame_count),)),),
-        active_segment_id=segment_id,
-        in_frame=2,
-        out_frame=6,
+        clips=(Clip(clip_id, ranges or (SourceFrameRange(0, source_frame_count),), tags),),
+        selected_clip_id=clip_id,
     )
 
 
@@ -34,8 +33,10 @@ def _project(dataset_root: Path, *, dirty: bool = True) -> RMSProject:
     return RMSProject(
         dataset_root=dataset_root,
         motions={
-            "walk/forward.bvh": _motion_state(10, ranges=(FrameRange(0, 3), FrameRange(7, 10))),
-            "run/sprint.bvh": _motion_state(20, segment_id="sprint-part"),
+            "walk/forward.bvh": _motion_state(
+                10, ranges=(SourceFrameRange(0, 3), SourceFrameRange(7, 10))
+            ),
+            "run/sprint.bvh": _motion_state(20, clip_id="sprint-part", tags=()),
         },
         active_motion="walk/forward.bvh",
         active_segment="clip-1",
@@ -55,7 +56,7 @@ def test_project_round_trip_restores_multiple_motion_states_and_selection(tmp_pa
     assert loaded.dataset_root == (tmp_path / "dataset").resolve()
     assert loaded.motions == original.motions
     assert loaded.active_motion == "walk/forward.bvh"
-    assert loaded.active_segment == "clip-1"
+    assert loaded.active_clip == "clip-1"
     assert not loaded.dirty
 
 
@@ -65,10 +66,15 @@ def test_project_serializes_only_explicitly_edited_motion_entries(tmp_path) -> N
 
     document = json.loads(path.read_text(encoding="utf-8"))
 
-    assert document["format_version"] == 1
+    assert document["format_version"] == 2
     assert document["dataset_root"] == str((tmp_path / "dataset").resolve())
     assert set(document["motions"]) == {"walk/forward.bvh", "run/sprint.bvh"}
-    assert document["motions"]["walk/forward.bvh"]["segments"][0]["source_ranges"] == [
+    motion = document["motions"]["walk/forward.bvh"]
+    assert "active_segment" not in document
+    assert "in_frame" not in motion and "out_frame" not in motion
+    assert motion["clips"][0]["tags"] == [2, 4]
+    assert motion["selected_clip_id"] == "clip-1"
+    assert motion["clips"][0]["source_ranges"] == [
         [0, 3],
         [7, 10],
     ]
@@ -82,11 +88,40 @@ def test_project_rejects_unsupported_schema_version(tmp_path) -> None:
         load_project(path)
 
 
+def test_project_rejects_v1_without_migration(tmp_path) -> None:
+    path = tmp_path / "v1.rmsproj"
+    path.write_text(json.dumps({"format_version": 1}), encoding="utf-8")
+
+    with pytest.raises(ProjectFileError, match="version"):
+        load_project(path)
+
+
+@pytest.mark.parametrize("tags", [[2, 2], [0], [8], [True], ["3"]])
+def test_project_rejects_malformed_clip_tags(tmp_path, tags) -> None:
+    path = tmp_path / "bad.rmsproj"
+    document = {
+        "format_version": 2,
+        "dataset_root": str(tmp_path / "dataset"),
+        "motions": {
+            "walk.bvh": {
+                "source_frame_count": 8,
+                "fps": 30,
+                "selected_clip_id": "clip-1",
+                "clips": [{"id": "clip-1", "source_ranges": [[0, 8]], "tags": tags}],
+            }
+        },
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    with pytest.raises(ProjectFileError, match="Tag|tag"):
+        load_project(path)
+
+
 @pytest.mark.parametrize("motion_key", ["../outside.bvh", "/absolute.bvh", "walk\\bad.bvh"])
 def test_project_rejects_non_relative_posix_motion_keys(tmp_path, motion_key: str) -> None:
     path = tmp_path / "bad.rmsproj"
     document = {
-        "format_version": 1,
+        "format_version": 2,
         "dataset_root": str(tmp_path / "dataset"),
         "motions": {motion_key: {}},
     }
@@ -99,16 +134,14 @@ def test_project_rejects_non_relative_posix_motion_keys(tmp_path, motion_key: st
 def test_project_rejects_ranges_past_source_frame_count(tmp_path) -> None:
     path = tmp_path / "bad.rmsproj"
     document = {
-        "format_version": 1,
+        "format_version": 2,
         "dataset_root": str(tmp_path / "dataset"),
         "motions": {
             "walk.bvh": {
                 "source_frame_count": 4,
                 "fps": 30,
-                "active_segment_id": "clip-1",
-                "in_frame": None,
-                "out_frame": None,
-                "segments": [
+                "selected_clip_id": "clip-1",
+                "clips": [
                     {"id": "clip-1", "source_ranges": [[0, 5]]},
                 ],
             },
@@ -123,7 +156,7 @@ def test_project_rejects_ranges_past_source_frame_count(tmp_path) -> None:
 def test_project_rejects_a_relative_dataset_root(tmp_path) -> None:
     path = tmp_path / "bad.rmsproj"
     path.write_text(
-        json.dumps({"format_version": 1, "dataset_root": "relative/dataset", "motions": {}}),
+        json.dumps({"format_version": 2, "dataset_root": "relative/dataset", "motions": {}}),
         encoding="utf-8",
     )
 

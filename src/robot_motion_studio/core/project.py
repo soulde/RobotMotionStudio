@@ -10,9 +10,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
-from robot_motion_studio.core.editing import ClipSegment, FrameRange, MotionEditState
+from robot_motion_studio.core.editing import Clip, MotionEditState, SourceFrameRange
 
-_FORMAT_VERSION = 1
+_FORMAT_VERSION = 2
 
 
 class ProjectFileError(ValueError):
@@ -29,6 +29,11 @@ class RMSProject:
     active_segment: str | None = None
     project_path: Path | None = None
     dirty: bool = False
+
+    @property
+    def active_clip(self) -> str | None:
+        """Selected Clip name used by the v2 project format."""
+        return self.active_segment
 
     def __post_init__(self) -> None:
         dataset_root = Path(self.dataset_root).expanduser()
@@ -51,7 +56,7 @@ class RMSProject:
 
 
 def load_project(path: Path) -> RMSProject:
-    """Read and validate a version 1 ``.rmsproj`` document."""
+    """Read and validate a version 2 ``.rmsproj`` document."""
     project_path = Path(path).expanduser().resolve(strict=False)
     try:
         with project_path.open("r", encoding="utf-8") as project_file:
@@ -75,14 +80,14 @@ def load_project(path: Path) -> RMSProject:
         active_motion = document.get("active_motion")
         if active_motion is not None:
             _validate_motion_key(active_motion)
-        active_segment = document.get("active_segment")
-        if active_segment is not None and not isinstance(active_segment, str):
-            raise ProjectFileError("active_segment must be a string or null")
+        active_clip = document.get("active_clip")
+        if active_clip is not None and not isinstance(active_clip, str):
+            raise ProjectFileError("active_clip must be a string or null")
         return RMSProject(
             dataset_root=Path(dataset_value),
             motions=motions,
             active_motion=active_motion,
-            active_segment=active_segment,
+            active_segment=active_clip,
             project_path=project_path,
             dirty=False,
         )
@@ -122,7 +127,7 @@ def _project_document(project: RMSProject) -> dict[str, object]:
         "format_version": _FORMAT_VERSION,
         "dataset_root": str(project.dataset_root),
         "active_motion": project.active_motion,
-        "active_segment": project.active_segment,
+        "active_clip": project.active_clip,
         "motions": {
             motion_key: _state_document(state)
             for motion_key, state in sorted(project.motions.items())
@@ -134,18 +139,17 @@ def _state_document(state: MotionEditState) -> dict[str, object]:
     return {
         "source_frame_count": state.source_frame_count,
         "fps": state.fps,
-        "active_segment_id": state.active_segment_id,
-        "in_frame": state.in_frame,
-        "out_frame": state.out_frame,
-        "segments": [
+        "selected_clip_id": state.selected_clip_id,
+        "clips": [
             {
-                "id": segment.segment_id,
+                "id": clip.clip_id,
                 "source_ranges": [
-                    [frame_range.start_frame, frame_range.end_frame]
-                    for frame_range in segment.source_ranges
+                    [source_range.start_frame, source_range.end_frame]
+                    for source_range in clip.source_ranges
                 ],
+                "tags": list(clip.tags),
             }
-            for segment in state.segments
+            for clip in state.clips
         ],
     }
 
@@ -155,19 +159,24 @@ def _state_from_document(value: object) -> MotionEditState:
         raise ProjectFileError("motion edit state must be a JSON object")
     source_frame_count = value["source_frame_count"]
     fps = value["fps"]
-    active_segment_id = value["active_segment_id"]
-    segments_value = value["segments"]
-    if not isinstance(segments_value, list):
-        raise ProjectFileError("segments must be a JSON array")
-    segments: list[ClipSegment] = []
-    for segment_value in segments_value:
-        if not isinstance(segment_value, dict):
-            raise ProjectFileError("segment must be a JSON object")
-        segment_id = segment_value["id"]
-        ranges_value = segment_value["source_ranges"]
-        if not isinstance(segment_id, str) or not isinstance(ranges_value, list):
-            raise ProjectFileError("segment id and source_ranges have invalid types")
-        ranges: list[FrameRange] = []
+    selected_clip_id = value["selected_clip_id"]
+    clips_value = value["clips"]
+    if not isinstance(clips_value, list):
+        raise ProjectFileError("clips must be a JSON array")
+    clips: list[Clip] = []
+    for clip_value in clips_value:
+        if not isinstance(clip_value, dict):
+            raise ProjectFileError("Clip must be a JSON object")
+        clip_id = clip_value["id"]
+        ranges_value = clip_value["source_ranges"]
+        tags_value = clip_value.get("tags", [])
+        if (
+            not isinstance(clip_id, str)
+            or not isinstance(ranges_value, list)
+            or not isinstance(tags_value, list)
+        ):
+            raise ProjectFileError("Clip id, source_ranges, and tags have invalid types")
+        ranges: list[SourceFrameRange] = []
         for range_value in ranges_value:
             if (
                 not isinstance(range_value, list)
@@ -178,16 +187,14 @@ def _state_from_document(value: object) -> MotionEditState:
                 )
             ):
                 raise ProjectFileError("source range must contain two integer boundaries")
-            ranges.append(FrameRange(range_value[0], range_value[1]))
-        segments.append(ClipSegment(segment_id, tuple(ranges)))
+            ranges.append(SourceFrameRange(range_value[0], range_value[1]))
+        clips.append(Clip(clip_id, tuple(ranges), tuple(tags_value)))
     try:
         return MotionEditState(
             source_frame_count=source_frame_count,
             fps=fps,
-            segments=tuple(segments),
-            active_segment_id=active_segment_id,
-            in_frame=value.get("in_frame"),
-            out_frame=value.get("out_frame"),
+            clips=tuple(clips),
+            selected_clip_id=selected_clip_id,
         )
     except (TypeError, ValueError) as error:
         raise ProjectFileError(f"invalid motion edit state: {error}") from error

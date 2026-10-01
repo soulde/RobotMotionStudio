@@ -117,6 +117,26 @@ def test_project_rejects_malformed_clip_tags(tmp_path, tags) -> None:
         load_project(path)
 
 
+def test_project_rejects_clip_missing_required_tags_field(tmp_path) -> None:
+    path = tmp_path / "bad.rmsproj"
+    document = {
+        "format_version": 2,
+        "dataset_root": str(tmp_path / "dataset"),
+        "motions": {
+            "walk.bvh": {
+                "source_frame_count": 8,
+                "fps": 30,
+                "selected_clip_id": "clip-1",
+                "clips": [{"id": "clip-1", "source_ranges": [[0, 8]]}],
+            }
+        },
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    with pytest.raises(ProjectFileError, match="tags"):
+        load_project(path)
+
+
 @pytest.mark.parametrize("motion_key", ["../outside.bvh", "/absolute.bvh", "walk\\bad.bvh"])
 def test_project_rejects_non_relative_posix_motion_keys(tmp_path, motion_key: str) -> None:
     path = tmp_path / "bad.rmsproj"
@@ -142,7 +162,7 @@ def test_project_rejects_ranges_past_source_frame_count(tmp_path) -> None:
                 "fps": 30,
                 "selected_clip_id": "clip-1",
                 "clips": [
-                    {"id": "clip-1", "source_ranges": [[0, 5]]},
+                    {"id": "clip-1", "source_ranges": [[0, 5]], "tags": []},
                 ],
             },
         },

@@ -257,6 +257,8 @@ def split_clip_at(state: MotionEditState, clip_id: str, frame: int) -> MotionEdi
     clip = state.clip(clip_id)
     if isinstance(frame, bool) or not isinstance(frame, int):
         raise TypeError("frame must be an integer")
+    if frame in (0, clip.frame_count):
+        return state
     if not 0 < frame < clip.frame_count:
         raise ValueError("split point must be inside the Clip, not at an endpoint")
     left_tags = tuple(tag for tag in clip.tags if tag < frame)

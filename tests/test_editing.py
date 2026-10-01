@@ -108,9 +108,7 @@ def test_delete_clip_rejects_deleting_the_only_remaining_clip() -> None:
 @pytest.mark.parametrize("playhead_frame", [0, 10])
 def test_split_rejects_clip_endpoints(playhead_frame: int) -> None:
     state = _state(tags=())
-
-    with pytest.raises(ValueError, match="endpoint"):
-        split_clip_at(state, "clip-1", playhead_frame)
+    assert split_clip_at(state, "clip-1", playhead_frame) is state
 
 
 def test_delete_range_rejects_deleting_the_entire_clip() -> None:

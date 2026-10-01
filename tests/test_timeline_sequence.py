@@ -61,3 +61,17 @@ def test_timeline_sequence_rejects_an_empty_clip_list() -> None:
 
     with pytest.raises(ValueError, match="at least one Clip"):
         sequence_type(())
+
+
+def test_timeline_sequence_finds_source_frames_without_scanning_the_sequence() -> None:
+    sequence_type, _ = _sequence_api()
+    sequence = sequence_type(
+        (
+            Clip("left", (SourceFrameRange(0, 2), SourceFrameRange(5, 7))),
+            Clip("right", (SourceFrameRange(1, 4),)),
+        )
+    )
+
+    assert sequence.frame_for_source(6, preferred_clip_id="left") == 3
+    assert sequence.frame_for_source(2) == 5
+    assert sequence.frame_for_source(99) is None

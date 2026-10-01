@@ -164,7 +164,9 @@ def _state_from_document(value: object) -> MotionEditState:
             raise ProjectFileError("Clip must be a JSON object")
         clip_id = clip_value["id"]
         ranges_value = clip_value["source_ranges"]
-        tags_value = clip_value.get("tags", [])
+        if "tags" not in clip_value:
+            raise ProjectFileError("Clip tags are required")
+        tags_value = clip_value["tags"]
         if (
             not isinstance(clip_id, str)
             or not isinstance(ranges_value, list)

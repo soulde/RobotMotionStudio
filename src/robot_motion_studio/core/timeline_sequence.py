@@ -53,6 +53,32 @@ class TimelineSequence:
         index = self._clip_index(clip_id)
         return self._starts[index] + self.clips[index].frame_count
 
+    def frame_for_source(self, source_frame: int, preferred_clip_id: str = "") -> int | None:
+        """Find a sequence frame for a source sample by searching spans, not frames."""
+        if isinstance(source_frame, bool) or not isinstance(source_frame, int):
+            raise TypeError("source frame must be an integer")
+        preferred_index = (
+            self._clip_ids.index(preferred_clip_id) if preferred_clip_id in self._clip_ids else -1
+        )
+        indices = (
+            (
+                preferred_index,
+                *(index for index in range(len(self.clips)) if index != preferred_index),
+            )
+            if preferred_index >= 0
+            else range(len(self.clips))
+        )
+        for index in indices:
+            clip = self.clips[index]
+            local_start = 0
+            for source_range in clip.source_ranges:
+                if source_range.start_frame <= source_frame < source_range.end_frame:
+                    return (
+                        self._starts[index] + local_start + source_frame - source_range.start_frame
+                    )
+                local_start += source_range.frame_count
+        return None
+
     def locate_frame(self, sequence_frame: int) -> TimelineLocation:
         if isinstance(sequence_frame, bool) or not isinstance(sequence_frame, int):
             raise TypeError("sequence frame must be an integer")

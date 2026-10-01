@@ -990,15 +990,7 @@ class AppController(QObject):
     def _frame_for_source(self, source_frame: int, preferred_clip_id: str = "") -> int | None:
         if self._sequence is None:
             return None
-        fallback: int | None = None
-        for frame in range(self._sequence.frame_count):
-            location = self._sequence.locate_frame(frame)
-            if location.source_frame == source_frame:
-                if location.clip_id == preferred_clip_id:
-                    return frame
-                if fallback is None:
-                    fallback = frame
-        return fallback
+        return self._sequence.frame_for_source(source_frame, preferred_clip_id)
 
     def _relocate_playhead(self, old_location) -> None:
         if old_location is None or self._sequence is None or self._clock is None:

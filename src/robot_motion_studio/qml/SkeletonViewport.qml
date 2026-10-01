@@ -25,6 +25,7 @@ Item {
 
     Canvas {
         id: canvas
+        objectName: "skeletonCanvas"
         anchors.fill: parent
         antialiasing: true
         property real yaw: -0.65
@@ -32,6 +33,10 @@ Item {
         property real zoomFactor: 1.0
         property real panX: 0
         property real panY: 0
+        property real cameraFill: 0.46
+        property real axisCellCount: 2
+        property real rootJointRadius: 3.5
+        property real jointRadius: 2.5
 
         function projected(point, center, scale) {
             var x = point[0] - center[0]
@@ -62,11 +67,11 @@ Item {
                 center = points[0]
 
             var span = viewportModel ? viewportModel.sceneSpan : 1
-            var scale = Math.min(width, height) * 0.34 / span * zoomFactor
+            var scale = Math.min(width, height) * cameraFill / span * zoomFactor
+            var gridStep = Math.max(span / 8, 0.1)
 
             if (root.showGround) {
                 var gridRadius = span * 1.6
-                var gridStep = Math.max(span / 8, 0.1)
                 ctx.lineWidth = 1
                 ctx.strokeStyle = "#202832"
                 ctx.beginPath()
@@ -84,7 +89,7 @@ Item {
             }
 
             if (root.showAxes) {
-                var axisLength = span * 0.65
+                var axisLength = gridStep * axisCellCount
                 var origin = projected([0, 0, 0], center, scale)
                 var axisPoints = [
                     [axisLength, 0, 0],
@@ -126,7 +131,7 @@ Item {
                     var point = projected(points[joint], center, scale)
                     ctx.beginPath()
                     ctx.fillStyle = joint === 0 ? "#f3b56f" : "#d8f4e9"
-                    ctx.arc(point[0], point[1], joint === 0 ? 4.5 : 3.2, 0, Math.PI * 2)
+                    ctx.arc(point[0], point[1], joint === 0 ? rootJointRadius : jointRadius, 0, Math.PI * 2)
                     ctx.fill()
                     if (root.showJointNames && names[joint]) {
                         ctx.fillStyle = "#b6c0cd"

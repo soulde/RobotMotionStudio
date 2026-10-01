@@ -29,6 +29,7 @@ ApplicationWindow {
     readonly property color textColor: "#e8edf4"
     readonly property color mutedColor: "#929cab"
     readonly property color accentColor: "#73c7ae"
+    readonly property int compactControlHeight: 38
 
     function pad(value, width) {
         var text = String(value)
@@ -81,28 +82,16 @@ ApplicationWindow {
                 spacing: 18
 
                 Label {
-                    text: "RMS"
-                    color: window.accentColor
-                    font.pixelSize: 19
-                    font.weight: Font.DemiBold
-                }
-                Rectangle {
-                    Layout.preferredWidth: 1
-                    Layout.preferredHeight: 24
-                    color: window.borderColor
-                }
-                Label {
-                    text: "Robot Motion Studio"
+                    objectName: "studioTitle"
+                    text: "<font color='#73c7ae'><b>R</b></font>obot "
+                          + "<font color='#73c7ae'><b>M</b></font>otion "
+                          + "<font color='#73c7ae'><b>S</b></font>tudio"
+                    textFormat: Text.RichText
                     color: window.textColor
-                    font.pixelSize: 15
+                    font.pixelSize: 18
                     font.weight: Font.Medium
                 }
                 Item { Layout.fillWidth: true }
-                Label {
-                    text: "SOMA BVH Player"
-                    color: window.mutedColor
-                    font.pixelSize: 12
-                }
             }
         }
 
@@ -140,6 +129,7 @@ ApplicationWindow {
                     }
 
                     Button {
+                        implicitHeight: window.compactControlHeight
                         Layout.fillWidth: true
                         text: "Choose Dataset Folder…"
                         highlighted: true
@@ -147,6 +137,8 @@ ApplicationWindow {
                     }
 
                     TextField {
+                        objectName: "searchEntry"
+                        implicitHeight: window.compactControlHeight
                         Layout.fillWidth: true
                         placeholderText: "Search motions"
                         onTextEdited: appController.set_search_query(text)
@@ -242,6 +234,7 @@ ApplicationWindow {
                     RowLayout {
                         Layout.fillWidth: true
                         Button {
+                            implicitHeight: window.compactControlHeight
                             text: "Previous"
                             enabled: appController.selectedIndex > 0
                             onClicked: appController.previous_motion()
@@ -254,6 +247,7 @@ ApplicationWindow {
                         }
                         Item { Layout.fillWidth: true }
                         Button {
+                            implicitHeight: window.compactControlHeight
                             text: "Next"
                             enabled: appController.selectedIndex >= 0
                                      && appController.selectedIndex + 1 < appController.totalMotions
@@ -316,33 +310,48 @@ ApplicationWindow {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
-                    Button { text: "−5s"; onClicked: appController.jump_seconds(-5) }
                     Button {
+                        implicitHeight: window.compactControlHeight
+                        text: "−5s"
+                        onClicked: appController.jump_seconds(-5)
+                    }
+                    Button {
+                        implicitHeight: window.compactControlHeight
                         text: "|◀"
                         ToolTip.text: "Previous frame"
                         ToolTip.visible: hovered
                         onClicked: appController.previous_frame()
                     }
                     Button {
+                        implicitHeight: window.compactControlHeight
                         text: "◀"
                         ToolTip.text: "Reverse playback"
                         ToolTip.visible: hovered
                         onClicked: appController.reverse_playback()
                     }
                     Button {
+                        objectName: "playButton"
+                        implicitHeight: window.compactControlHeight
                         text: appController.playing ? "Ⅱ" : "▶"
                         highlighted: true
                         onClicked: appController.toggle_playback()
                     }
                     Button {
+                        implicitHeight: window.compactControlHeight
                         text: "▶|"
                         ToolTip.text: "Next frame"
                         ToolTip.visible: hovered
                         onClicked: appController.next_frame()
                     }
-                    Button { text: "+5s"; onClicked: appController.jump_seconds(5) }
+                    Button {
+                        implicitHeight: window.compactControlHeight
+                        text: "+5s"
+                        onClicked: appController.jump_seconds(5)
+                    }
                     TextField {
                         id: timeEntry
+                        objectName: "timeEntry"
+                        implicitHeight: window.compactControlHeight
                         Layout.preferredWidth: 100
                         horizontalAlignment: Text.AlignHCenter
                         text: window.formatTime(appController.currentTime)
@@ -363,6 +372,8 @@ ApplicationWindow {
                     Label { text: "Frame"; color: window.mutedColor; Layout.leftMargin: 4 }
                     TextField {
                         id: frameEntry
+                        objectName: "frameEntry"
+                        implicitHeight: window.compactControlHeight
                         Layout.preferredWidth: 64
                         horizontalAlignment: Text.AlignHCenter
                         text: String(appController.currentFrame)
@@ -382,6 +393,7 @@ ApplicationWindow {
                     Label { text: "/ " + appController.totalFrames; color: window.mutedColor }
                     Item { Layout.fillWidth: true }
                     ComboBox {
+                        implicitHeight: window.compactControlHeight
                         model: ["0.1x", "0.25x", "0.5x", "1x", "1.5x", "2x", "4x"]
                         currentIndex: Math.max(0, [0.1, 0.25, 0.5, 1, 1.5, 2, 4].indexOf(appController.speed))
                         onActivated: appController.set_speed(Number(currentText.slice(0, -1)))

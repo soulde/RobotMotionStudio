@@ -33,10 +33,12 @@ Item {
         property real zoomFactor: 1.0
         property real panX: 0
         property real panY: 0
-        property real cameraFill: 0.72
+        property real cameraFill: 0.82
         property real axisCellCount: 1
         property real rootJointRadius: 2.8
         property real jointRadius: 1.8
+        property real rootTetherWidth: 1
+        property real rootTetherDashLength: 4
 
         function projected(point, center, scale) {
             var x = point[0] - center[0]
@@ -109,6 +111,22 @@ Item {
                     ctx.fillStyle = axisColors[a]
                     ctx.font = "11px sans-serif"
                     ctx.fillText(axisNames[a], endpoint[0] + 4, endpoint[1] - 4)
+                }
+            }
+
+            if (root.showSkeleton && points.length > 0) {
+                var rootPoint = points[0]
+                if (Math.abs(rootPoint[0]) + Math.abs(rootPoint[1]) + Math.abs(rootPoint[2]) > 0.001) {
+                    var worldOrigin = projected([0, 0, 0], center, scale)
+                    var projectedRoot = projected(rootPoint, center, scale)
+                    ctx.beginPath()
+                    ctx.lineWidth = rootTetherWidth
+                    ctx.strokeStyle = "#687685"
+                    ctx.setLineDash([rootTetherDashLength, rootTetherDashLength])
+                    ctx.moveTo(worldOrigin[0], worldOrigin[1])
+                    ctx.lineTo(projectedRoot[0], projectedRoot[1])
+                    ctx.stroke()
+                    ctx.setLineDash([])
                 }
             }
 

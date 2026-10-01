@@ -12,12 +12,25 @@ def test_main_window_exposes_compact_brand_and_viewport_tuning() -> None:
     environment["QT_QPA_PLATFORM"] = "offscreen"
     script = """
 import json
+import numpy as np
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QApplication
 from robot_motion_studio.app.bootstrap import create_engine
+from robot_motion_studio.core.models import SkeletonDefinition, SkeletonMotion
 
 app = QApplication([])
 engine = create_engine()
+controller = engine._app_controller
+skeleton = SkeletonDefinition(
+    joint_names=["root", "child"],
+    parents=np.array([-1, 0]),
+    rest_offsets=np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+)
+positions = np.array([[[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]])
+rotations = np.zeros((1, 2, 4))
+rotations[..., 3] = 1.0
+motion = SkeletonMotion(30.0, positions, rotations, positions, rotations)
+controller._viewport.set_motion(skeleton, motion)
 app.processEvents()
 window = engine.rootObjects()[0]
 names = ["studioTitle", "searchEntry", "timeEntry", "frameEntry", "playButton", "skeletonCanvas"]
@@ -31,6 +44,8 @@ print(json.dumps({
     "cameraFill": items["skeletonCanvas"].property("cameraFill"),
     "axisCellCount": items["skeletonCanvas"].property("axisCellCount"),
     "jointRadii": [items["skeletonCanvas"].property("rootJointRadius"), items["skeletonCanvas"].property("jointRadius")],
+    "rootTetherWidth": items["skeletonCanvas"].property("rootTetherWidth"),
+    "rootTetherDashLength": items["skeletonCanvas"].property("rootTetherDashLength"),
 }))
 """
     result = subprocess.run(
@@ -43,11 +58,14 @@ print(json.dumps({
     )
 
     assert result.returncode == 0, result.stderr
+    assert result.stderr.strip() == "", result.stderr
     values = json.loads(result.stdout)
     assert re.sub(r"<[^>]+>", "", values["title"]) == "Robot Motion Studio"
     assert "<b>R</b>" in values["title"]
     assert all(32 <= height <= 40 for height in values["inputHeights"])
     assert 32 <= values["playButtonHeight"] <= 40
-    assert 0.70 <= values["cameraFill"] <= 0.74
+    assert 0.80 <= values["cameraFill"] <= 0.84
     assert values["axisCellCount"] == 1
     assert values["jointRadii"] == [2.8, 1.8]
+    assert values["rootTetherWidth"] == 1
+    assert values["rootTetherDashLength"] == 4

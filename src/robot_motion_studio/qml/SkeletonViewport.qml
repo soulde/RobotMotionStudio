@@ -33,10 +33,10 @@ Item {
         property real zoomFactor: 1.0
         property real panX: 0
         property real panY: 0
-        property real cameraFill: 0.46
-        property real axisCellCount: 2
-        property real rootJointRadius: 3.5
-        property real jointRadius: 2.5
+        property real cameraFill: 0.60
+        property real axisCellCount: 1
+        property real rootJointRadius: 2.8
+        property real jointRadius: 1.8
 
         function projected(point, center, scale) {
             var x = point[0] - center[0]

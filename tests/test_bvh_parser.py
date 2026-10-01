@@ -3,9 +3,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from robot_motion_studio.core.editing import FrameRange
 from robot_motion_studio.dataset.adapters.soma_bvh import (
     BVHParseError,
     compute_global_transforms,
+    export_bvh_clip,
     parse_bvh_text,
 )
 
@@ -63,6 +65,86 @@ def test_parser_rejects_missing_frame_time() -> None:
     malformed = SAMPLE_BVH.replace("Frame Time: 0.5\n", "")
     with pytest.raises(BVHParseError, match="Frame Time"):
         parse_bvh_text(malformed)
+
+
+def test_export_preserves_raw_channel_rows_and_declared_rotation_order(tmp_path) -> None:
+    source = tmp_path / "source.bvh"
+    destination = tmp_path / "selected.bvh"
+    source_text = """HIERARCHY
+ROOT Hips {
+    OFFSET 0 0 0
+    CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation
+}
+MOTION
+Frames: 5
+Frame Time: 0.0333333333333333
+0 0 0 10 20 30
+1 2 3 11 21 31
+2 4 6 12 22 32
+3 6 9 13 23 33
+4 8 12 14 24 34
+"""
+    source.write_text(source_text, encoding="utf-8")
+    original_bytes = source.read_bytes()
+
+    frame_count = export_bvh_clip(
+        source,
+        (FrameRange(0, 2), FrameRange(4, 5)),
+        destination,
+    )
+
+    exported_text = destination.read_text(encoding="utf-8")
+    assert frame_count == 3
+    assert "CHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation" in exported_text
+    assert "Frames: 3" in exported_text
+    assert "Frame Time: 0.0333333333333333" in exported_text
+    assert exported_text.split("Frame Time: 0.0333333333333333\n", 1)[1].splitlines() == [
+        "0 0 0 10 20 30",
+        "1 2 3 11 21 31",
+        "4 8 12 14 24 34",
+    ]
+    _, parsed_motion = parse_bvh_text(exported_text)
+    assert parsed_motion.frame_count == 3
+    assert parsed_motion.fps == pytest.approx(30.0)
+    assert source.read_bytes() == original_bytes
+
+
+def test_export_keeps_adjacent_ranges_in_source_order(tmp_path) -> None:
+    source = tmp_path / "source.bvh"
+    destination = tmp_path / "adjacent.bvh"
+    source.write_text(SAMPLE_BVH, encoding="utf-8")
+
+    count = export_bvh_clip(
+        source,
+        (FrameRange(0, 1), FrameRange(1, 2)),
+        destination,
+    )
+
+    assert count == 2
+    assert destination.read_text(encoding="utf-8").endswith("0 0 0 0 0 0 0\n1 0 0 90 90 0 0\n")
+
+
+def test_export_preserves_utf8_bom_from_source_file(tmp_path) -> None:
+    source = tmp_path / "bom_source.bvh"
+    destination = tmp_path / "bom_export.bvh"
+    source.write_bytes(b"\xef\xbb\xbf" + SAMPLE_BVH.encode("utf-8"))
+
+    export_bvh_clip(source, (FrameRange(0, 1),), destination)
+
+    assert destination.read_bytes().startswith(b"\xef\xbb\xbfHIERARCHY")
+
+
+def test_export_rejects_source_overwrite_and_invalid_ranges(tmp_path) -> None:
+    source = tmp_path / "source.bvh"
+    source.write_text(SAMPLE_BVH, encoding="utf-8")
+    original_bytes = source.read_bytes()
+
+    with pytest.raises(BVHParseError, match="source"):
+        export_bvh_clip(source, (FrameRange(0, 1),), source)
+    with pytest.raises(BVHParseError, match="outside"):
+        export_bvh_clip(source, (FrameRange(1, 3),), tmp_path / "bad.bvh")
+
+    assert source.read_bytes() == original_bytes
 
 
 @pytest.mark.parametrize(

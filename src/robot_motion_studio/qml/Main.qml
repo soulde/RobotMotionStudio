@@ -11,6 +11,7 @@ ApplicationWindow {
     minimumWidth: 1040
     minimumHeight: 680
     visible: true
+    flags: Qt.Window | Qt.FramelessWindowHint
     color: "#101318"
     Material.theme: Material.Dark
     Material.accent: "#73c7ae"
@@ -30,6 +31,7 @@ ApplicationWindow {
     readonly property color mutedColor: "#929cab"
     readonly property color accentColor: "#73c7ae"
     readonly property int compactControlHeight: 38
+    property bool allowClose: false
 
     function pad(value, width) {
         var text = String(value)
@@ -50,6 +52,13 @@ ApplicationWindow {
         return activeFocusItem instanceof TextInput
     }
 
+    onClosing: function(close) {
+        if (!window.allowClose && appController.projectDirty) {
+            close.accepted = false
+            projectTitleBar.requestClose()
+        }
+    }
+
     Shortcut {
         sequence: "Space"
         enabled: !window.hasTextFocus()
@@ -64,34 +73,25 @@ ApplicationWindow {
     Shortcut { sequence: "L"; enabled: !window.hasTextFocus(); onActivated: appController.forward_playback() }
     Shortcut { sequence: "Home"; enabled: !window.hasTextFocus(); onActivated: appController.home() }
     Shortcut { sequence: "End"; enabled: !window.hasTextFocus(); onActivated: appController.end() }
+    Shortcut { objectName: "setInPointShortcut"; sequence: "I"; enabled: !window.hasTextFocus() && appController.projectName !== "No Project"; onActivated: appController.set_in_point() }
+    Shortcut { objectName: "setOutPointShortcut"; sequence: "O"; enabled: !window.hasTextFocus() && appController.projectName !== "No Project"; onActivated: appController.set_out_point() }
+    Shortcut { objectName: "deleteSelectionShortcut"; sequence: "Delete"; enabled: !window.hasTextFocus() && appController.editSelectionValid; onActivated: appController.delete_selection() }
+    Shortcut { objectName: "undoEditShortcut"; sequence: "Ctrl+Z"; enabled: !window.hasTextFocus() && appController.canUndo; onActivated: appController.undo_edit() }
+    Shortcut { objectName: "redoEditShortcut"; sequence: "Ctrl+Shift+Z"; enabled: !window.hasTextFocus() && appController.canRedo; onActivated: appController.redo_edit() }
 
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
-        Rectangle {
+        ProjectTitleBar {
+            id: projectTitleBar
             Layout.fillWidth: true
-            Layout.preferredHeight: 58
-            color: window.panelColor
-            border.color: window.borderColor
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 22
-                anchors.rightMargin: 22
-                spacing: 18
-
-                Label {
-                    objectName: "studioTitle"
-                    text: "<font color='#73c7ae'><b>R</b></font>obot "
-                          + "<font color='#73c7ae'><b>M</b></font>otion "
-                          + "<font color='#73c7ae'><b>S</b></font>tudio"
-                    textFormat: Text.RichText
-                    color: window.textColor
-                    font.pixelSize: 18
-                    font.weight: Font.Medium
-                }
-                Item { Layout.fillWidth: true }
+            Layout.preferredHeight: 48
+            controller: appController
+            hostWindow: window
+            onCloseConfirmed: {
+                window.allowClose = true
+                window.close()
             }
         }
 
@@ -129,10 +129,12 @@ ApplicationWindow {
                     }
 
                     Button {
+                        objectName: "chooseDatasetButton"
                         implicitHeight: window.compactControlHeight
                         Layout.fillWidth: true
                         text: "Choose Dataset Folder…"
                         highlighted: true
+                        enabled: appController.projectName === "No Project"
                         onClicked: appController.choose_dataset_root()
                     }
 
@@ -416,8 +418,98 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     playbackController: appController
                     rangeModel: appController.timelineView
+                    projectActions: projectTitleBar
                 }
             }
         }
+    }
+
+    MouseArea {
+        objectName: "leftResizeHandle"
+        anchors.left: parent.left
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: 5
+        z: 20
+        cursorShape: Qt.SizeHorCursor
+        acceptedButtons: Qt.LeftButton
+        onPressed: window.startSystemResize(Qt.LeftEdge)
+    }
+    MouseArea {
+        objectName: "rightResizeHandle"
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: 5
+        z: 20
+        cursorShape: Qt.SizeHorCursor
+        acceptedButtons: Qt.LeftButton
+        onPressed: window.startSystemResize(Qt.RightEdge)
+    }
+    MouseArea {
+        objectName: "topResizeHandle"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        height: 5
+        z: 20
+        cursorShape: Qt.SizeVerCursor
+        acceptedButtons: Qt.LeftButton
+        onPressed: window.startSystemResize(Qt.TopEdge)
+    }
+    MouseArea {
+        objectName: "bottomResizeHandle"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 5
+        z: 20
+        cursorShape: Qt.SizeVerCursor
+        acceptedButtons: Qt.LeftButton
+        onPressed: window.startSystemResize(Qt.BottomEdge)
+    }
+    MouseArea {
+        objectName: "topLeftResizeHandle"
+        anchors.left: parent.left
+        anchors.top: parent.top
+        width: 8
+        height: 8
+        z: 21
+        cursorShape: Qt.SizeFDiagCursor
+        acceptedButtons: Qt.LeftButton
+        onPressed: window.startSystemResize(Qt.TopEdge | Qt.LeftEdge)
+    }
+    MouseArea {
+        objectName: "topRightResizeHandle"
+        anchors.right: parent.right
+        anchors.top: parent.top
+        width: 8
+        height: 8
+        z: 21
+        cursorShape: Qt.SizeBDiagCursor
+        acceptedButtons: Qt.LeftButton
+        onPressed: window.startSystemResize(Qt.TopEdge | Qt.RightEdge)
+    }
+    MouseArea {
+        objectName: "bottomLeftResizeHandle"
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        width: 8
+        height: 8
+        z: 21
+        cursorShape: Qt.SizeBDiagCursor
+        acceptedButtons: Qt.LeftButton
+        onPressed: window.startSystemResize(Qt.BottomEdge | Qt.LeftEdge)
+    }
+    MouseArea {
+        objectName: "bottomRightResizeHandle"
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        width: 8
+        height: 8
+        z: 21
+        cursorShape: Qt.SizeFDiagCursor
+        acceptedButtons: Qt.LeftButton
+        onPressed: window.startSystemResize(Qt.BottomEdge | Qt.RightEdge)
     }
 }

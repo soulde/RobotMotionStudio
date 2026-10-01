@@ -6,7 +6,9 @@ from PySide6.QtCore import QCoreApplication
 from PySide6.QtTest import QSignalSpy
 
 from robot_motion_studio.app.controller import AppController
+from robot_motion_studio.core.editing import ClipSegment, FrameRange, MotionEditState
 from robot_motion_studio.core.models import PlaybackState
+from robot_motion_studio.core.project import RMSProject, save_project
 
 _APP = QCoreApplication.instance() or QCoreApplication([])
 
@@ -152,3 +154,226 @@ def test_playback_properties_share_one_sampled_state() -> None:
         "direction": 1,
     }
     assert clock.samples == 1
+
+
+def test_controller_restores_saved_segment_as_playback_source(tmp_path) -> None:
+    dataset = tmp_path / "dataset"
+    _write_motion(dataset / "walk" / "forward.bvh")
+    project_path = tmp_path / "session.rmsproj"
+    state = MotionEditState(
+        source_frame_count=3,
+        fps=10.0,
+        segments=(
+            ClipSegment("first", (FrameRange(0, 1),)),
+            ClipSegment("second", (FrameRange(2, 3),)),
+        ),
+        active_segment_id="second",
+    )
+    save_project(
+        RMSProject(
+            dataset_root=dataset,
+            motions={"walk/forward.bvh": state},
+            active_motion="walk/forward.bvh",
+            active_segment="second",
+        ),
+        project_path,
+    )
+    controller = AppController()
+
+    assert controller.open_project(str(project_path))
+    assert QSignalSpy(controller.motionLoaded).wait(5000)
+
+    assert controller.activeMotion["name"] == "forward"
+    assert controller.totalFrames == 1
+    assert controller.currentFrame == 0
+    assert controller.jointPositions[0] == [2.0, 0.0, 0.0]
+    assert controller.activeSegmentId == "second"
+
+
+def test_controller_edits_one_motion_and_preserves_it_across_motion_switches(tmp_path) -> None:
+    dataset = tmp_path / "dataset"
+    _write_motion(dataset / "walk" / "forward.bvh")
+    _write_motion(dataset / "run" / "sprint.bvh")
+    controller = AppController()
+    scanned = QSignalSpy(controller.datasetScanned)
+    controller.new_project(str(dataset))
+    assert scanned.wait(5000)
+    controller.set_search_query("forward")
+    loaded = QSignalSpy(controller.motionLoaded)
+    controller.load_motion(0)
+    assert loaded.wait(5000)
+
+    controller.set_edit_selection(1, 2)
+    controller.delete_selection()
+
+    assert controller.projectDirty
+    assert controller.totalFrames == 2
+    assert controller.canUndo
+    assert controller.undo_edit()
+    assert controller.totalFrames == 3
+    assert controller.canRedo
+    assert controller.redo_edit()
+    assert controller.totalFrames == 2
+    assert controller._project.motions["walk/forward.bvh"].segments[0].source_ranges == (
+        FrameRange(0, 1),
+        FrameRange(2, 3),
+    )
+
+    controller.set_search_query("sprint")
+    sprint_loaded = QSignalSpy(controller.motionLoaded)
+    controller.load_motion(0)
+    assert sprint_loaded.wait(5000)
+    assert controller.totalFrames == 3
+    controller.set_search_query("forward")
+    forward_loaded = QSignalSpy(controller.motionLoaded)
+    controller.load_motion(0)
+    assert forward_loaded.wait(5000)
+    assert controller.totalFrames == 2
+
+
+def test_controller_save_as_clears_dirty_state_after_project_write(tmp_path) -> None:
+    dataset = tmp_path / "dataset"
+    _write_motion(dataset / "walk.bvh")
+    controller = AppController()
+    scanned = QSignalSpy(controller.datasetScanned)
+    controller.new_project(str(dataset))
+    assert scanned.wait(5000)
+
+    project_path = tmp_path / "saved.rmsproj"
+    assert controller.save_project_as(str(project_path))
+
+    assert not controller.projectDirty
+    assert controller.projectPath == str(project_path)
+    assert project_path.is_file()
+
+
+def test_failed_project_open_preserves_current_project(tmp_path) -> None:
+    dataset = tmp_path / "dataset"
+    _write_motion(dataset / "walk.bvh")
+    controller = AppController()
+    scanned = QSignalSpy(controller.datasetScanned)
+    controller.new_project(str(dataset))
+    assert scanned.wait(5000)
+    current_project = controller._project
+    invalid_project = tmp_path / "invalid.rmsproj"
+    invalid_project.write_text('{"format_version": 77}', encoding="utf-8")
+
+    assert not controller.open_project(str(invalid_project))
+
+    assert controller._project is current_project
+    assert controller.datasetRoot == str(dataset)
+
+
+def test_controller_relinks_a_project_to_a_moved_dataset(tmp_path) -> None:
+    original_dataset = tmp_path / "old_dataset"
+    moved_dataset = tmp_path / "new_dataset"
+    _write_motion(moved_dataset / "walk.bvh")
+    project_path = tmp_path / "session.rmsproj"
+    save_project(
+        RMSProject(dataset_root=original_dataset, active_motion="walk.bvh"),
+        project_path,
+    )
+    controller = AppController()
+    relinked = QSignalSpy(controller.projectRelinkRequired)
+
+    assert not controller.open_project(str(project_path))
+    assert relinked.count() == 1
+    scanned = QSignalSpy(controller.datasetScanned)
+    assert controller.open_project(str(project_path), str(moved_dataset))
+    assert scanned.wait(5000)
+
+    assert controller.datasetRoot == str(moved_dataset)
+    assert controller.projectDirty
+
+
+def test_controller_ignores_saved_edits_when_source_timing_changes(tmp_path) -> None:
+    dataset = tmp_path / "dataset"
+    _write_motion(dataset / "walk.bvh")
+    project_path = tmp_path / "session.rmsproj"
+    stale_state = MotionEditState(
+        source_frame_count=4,
+        fps=10.0,
+        segments=(ClipSegment("old-clip", (FrameRange(0, 2),)),),
+        active_segment_id="old-clip",
+    )
+    save_project(
+        RMSProject(
+            dataset_root=dataset,
+            motions={"walk.bvh": stale_state},
+            active_motion="walk.bvh",
+            active_segment="old-clip",
+        ),
+        project_path,
+    )
+    controller = AppController()
+    loaded = QSignalSpy(controller.motionLoaded)
+
+    assert controller.open_project(str(project_path))
+    assert loaded.wait(5000)
+
+    assert controller.totalFrames == 3
+    assert controller.activeSegmentId == "clip-1"
+    assert "source timing changed" in controller.statusMessage
+    assert controller._project.motions["walk.bvh"].source_frame_count == 4
+    assert controller.save_project()
+    assert controller._project.motions["walk.bvh"].source_frame_count == 4
+    assert controller.set_edit_selection(0, 1)
+    assert controller.save_project()
+    assert controller._project.motions["walk.bvh"].source_frame_count == 3
+
+
+def test_controller_split_selects_and_previews_both_segments(tmp_path) -> None:
+    dataset = tmp_path / "dataset"
+    _write_motion(dataset / "walk.bvh")
+    controller = AppController()
+    scanned = QSignalSpy(controller.datasetScanned)
+    controller.new_project(str(dataset))
+    assert scanned.wait(5000)
+    loaded = QSignalSpy(controller.motionLoaded)
+    controller.load_motion(0)
+    assert loaded.wait(5000)
+
+    controller.seek_frame(1)
+    controller.split_at_playhead()
+
+    segments = controller.editSegments
+    assert len(segments) == 2
+    assert segments[0]["frameCount"] == 1
+    assert segments[1]["frameCount"] == 2
+    assert controller.activeSegmentId == segments[0]["id"]
+    assert controller.totalFrames == 1
+    assert controller.canUndo
+    selected_id = controller.activeSegmentId
+    controller.delete_active_segment()
+    assert len(controller.editSegments) == 1
+    assert controller.activeSegmentId != selected_id
+    assert controller.totalFrames == 2
+    assert controller.canUndo
+    assert controller.undo_edit()
+    assert controller.totalFrames == 1
+    assert len(controller.editSegments) == 2
+    assert controller.undo_edit()
+    assert controller.totalFrames == 3
+
+
+def test_controller_in_and_out_points_define_a_valid_half_open_selection(tmp_path) -> None:
+    dataset = tmp_path / "dataset"
+    _write_motion(dataset / "walk.bvh")
+    controller = AppController()
+    scanned = QSignalSpy(controller.datasetScanned)
+    controller.new_project(str(dataset))
+    assert scanned.wait(5000)
+    loaded = QSignalSpy(controller.motionLoaded)
+    controller.load_motion(0)
+    assert loaded.wait(5000)
+
+    assert controller.set_in_point()
+    controller.seek_frame(1)
+    assert controller.set_out_point()
+
+    assert controller.inFrame == 0
+    assert controller.outFrame == 2
+    assert controller.editSelectionValid
+    controller.trim_to_selection()
+    assert controller.totalFrames == 2
+    assert not controller.editSelectionValid

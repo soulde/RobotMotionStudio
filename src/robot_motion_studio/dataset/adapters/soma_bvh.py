@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
+from robot_motion_studio.core.editing import FrameRange
 from robot_motion_studio.core.models import SkeletonDefinition, SkeletonMotion
 
 FloatArray = NDArray[np.float64]
@@ -50,6 +54,94 @@ def parse_bvh(path: Path) -> tuple[SkeletonDefinition, SkeletonMotion]:
     except (OSError, UnicodeError) as error:
         raise BVHParseError(f"could not read BVH file {path}: {error}") from error
     return parse_bvh_text(text)
+
+
+def export_bvh_clip(
+    source_path: Path,
+    source_ranges: Sequence[FrameRange],
+    destination: Path,
+) -> int:
+    """Write selected original BVH frames without a lossy pose conversion."""
+    source = Path(source_path).expanduser().resolve(strict=False)
+    output = Path(destination).expanduser().resolve(strict=False)
+    if source == output:
+        raise BVHParseError("export destination must not overwrite the source BVH")
+    if output.exists() and source.exists() and os.path.samefile(source, output):
+        raise BVHParseError("export destination must not overwrite the source BVH")
+    ranges = tuple(source_ranges)
+    if not ranges:
+        raise BVHParseError("export requires at least one source frame range")
+    if any(not isinstance(frame_range, FrameRange) for frame_range in ranges):
+        raise BVHParseError("source_ranges must contain FrameRange values")
+    previous_end = -1
+    for frame_range in ranges:
+        if frame_range.start_frame < previous_end:
+            raise BVHParseError("source frame ranges must be ordered and non-overlapping")
+        previous_end = frame_range.end_frame
+
+    try:
+        source_bytes = source.read_bytes()
+        has_utf8_bom = source_bytes.startswith(b"\xef\xbb\xbf")
+        source_text = source_bytes.decode("utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        raise BVHParseError(f"could not read source BVH {source}: {error}") from error
+    _, motion = parse_bvh_text(source_text)
+    if any(frame_range.end_frame > motion.frame_count for frame_range in ranges):
+        raise BVHParseError("source frame range is outside the source clip")
+
+    motion_match = re.search(r"(?im)^\s*MOTION\s*$", source_text)
+    assert motion_match is not None  # parse_bvh_text already validates this section.
+    motion_text_start = motion_match.end()
+    motion_text = source_text[motion_text_start:]
+    frames_match = re.search(r"(?im)^[ \t]*Frames[ \t]*:[ \t]*(\d+)[ \t]*\r?$", motion_text)
+    frame_time_match = re.search(
+        rf"(?im)^[ \t]*Frame[ \t]+Time[ \t]*:[ \t]*{_NUMBER.pattern}[ \t]*(?:\r?\n|$)",
+        motion_text,
+    )
+    assert frames_match is not None and frame_time_match is not None
+    body_start = motion_text_start + frame_time_match.end()
+    body_lines = source_text[body_start:].splitlines()
+    motion_rows = [line for line in body_lines if line.strip()]
+    if len(motion_rows) != motion.frame_count:
+        raise BVHParseError("source motion rows changed during export")
+
+    selected_rows = [
+        row
+        for frame_range in ranges
+        for row in motion_rows[frame_range.start_frame : frame_range.end_frame]
+    ]
+    exported_count = len(selected_rows)
+    absolute_count_start = motion_text_start + frames_match.start(1)
+    absolute_count_end = motion_text_start + frames_match.end(1)
+    output_header = (
+        source_text[:absolute_count_start]
+        + str(exported_count)
+        + source_text[absolute_count_end:body_start]
+    )
+    line_ending = "\r\n" if "\r\n" in source_text else "\n"
+    output_text = (
+        ("\ufeff" if has_utf8_bom else "")
+        + output_header
+        + line_ending.join(selected_rows)
+        + line_ending
+    )
+
+    temporary_path: Path | None = None
+    try:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{output.name}.", suffix=".tmp", dir=output.parent
+        )
+        temporary_path = Path(temporary_name)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as output_file:
+            output_file.write(output_text)
+            output_file.flush()
+            os.fsync(output_file.fileno())
+        os.replace(temporary_path, output)
+    except Exception:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+        raise
+    return exported_count
 
 
 def parse_bvh_text(text: str) -> tuple[SkeletonDefinition, SkeletonMotion]:

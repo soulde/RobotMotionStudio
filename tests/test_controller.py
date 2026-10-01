@@ -8,8 +8,6 @@ from PySide6.QtTest import QSignalSpy
 from robot_motion_studio.app.controller import AppController
 from robot_motion_studio.core.editing import (
     Clip,
-    ClipSegment,
-    FrameRange,
     MotionEditState,
     SourceFrameRange,
 )
@@ -99,7 +97,7 @@ def test_sequence_playback_maps_across_clips_without_changing_selection(tmp_path
         ),
         selected_clip_id="first",
     )
-    controller._install_active_segment()
+    controller._install_timeline()
     controller.seek_frame(1)
 
     assert controller.totalFrames == 2
@@ -109,7 +107,10 @@ def test_sequence_playback_maps_across_clips_without_changing_selection(tmp_path
     assert controller.playheadClipId == "second"
     assert controller.playheadClipFrame == 0
     assert controller._motion is controller._source_motion
+    clock = controller._clock
     assert controller.select_clip("second")
+    assert controller.currentFrame == 1
+    assert controller._clock is clock
     destination = tmp_path / "selected.bvh"
     assert controller.export_clip(str(destination))
     exported_text = destination.read_text(encoding="utf-8")
@@ -165,7 +166,7 @@ def test_ripple_delete_relocates_playhead_and_fit_clip_preserves_offset(tmp_path
         ),
         selected_clip_id="second",
     )
-    controller._install_active_segment()
+    controller._install_timeline()
     controller.fit_selected_clip()
     assert controller.timelineView.visibleStart == 0.1
     assert controller.timelineView.visibleEnd == 0.3
@@ -177,7 +178,7 @@ def test_ripple_delete_relocates_playhead_and_fit_clip_preserves_offset(tmp_path
         clips=(Clip("whole", (SourceFrameRange(0, 3),), (1, 2)),),
         selected_clip_id="whole",
     )
-    controller._install_active_segment()
+    controller._install_timeline()
     controller.seek_frame(1)
     controller.delete_range()
     assert controller.totalFrames == 2
@@ -288,11 +289,11 @@ def test_controller_restores_saved_segment_as_playback_source(tmp_path) -> None:
     state = MotionEditState(
         source_frame_count=3,
         fps=10.0,
-        segments=(
-            ClipSegment("first", (FrameRange(0, 1),)),
-            ClipSegment("second", (FrameRange(2, 3),)),
+        clips=(
+            Clip("first", (SourceFrameRange(0, 1),)),
+            Clip("second", (SourceFrameRange(2, 3),)),
         ),
-        active_segment_id="second",
+        selected_clip_id="second",
     )
     save_project(
         RMSProject(
@@ -312,7 +313,7 @@ def test_controller_restores_saved_segment_as_playback_source(tmp_path) -> None:
     assert controller.totalFrames == 2
     assert controller.currentFrame == 0
     assert controller.jointPositions[0] == [0.0, 0.0, 0.0]
-    assert controller.activeSegmentId == "second"
+    assert controller.selectedClipId == "second"
     controller.seek_frame(1)
     assert controller.jointPositions[0] == [2.0, 0.0, 0.0]
 
@@ -421,8 +422,8 @@ def test_controller_ignores_saved_edits_when_source_timing_changes(tmp_path) -> 
     stale_state = MotionEditState(
         source_frame_count=4,
         fps=10.0,
-        segments=(ClipSegment("old-clip", (FrameRange(0, 2),)),),
-        active_segment_id="old-clip",
+        clips=(Clip("old-clip", (SourceFrameRange(0, 2),)),),
+        selected_clip_id="old-clip",
     )
     save_project(
         RMSProject(
@@ -440,7 +441,7 @@ def test_controller_ignores_saved_edits_when_source_timing_changes(tmp_path) -> 
     assert loaded.wait(5000)
 
     assert controller.totalFrames == 3
-    assert controller.activeSegmentId == "clip-1"
+    assert controller.selectedClipId == "clip-1"
     assert "source timing changed" in controller.statusMessage
     assert controller._project.motions["walk.bvh"].source_frame_count == 4
     assert controller.save_project()
@@ -465,22 +466,22 @@ def test_controller_split_selects_and_previews_both_segments(tmp_path) -> None:
     controller.seek_frame(1)
     controller.split_at_playhead()
 
-    segments = controller.editSegments
+    segments = controller.clips
     assert len(segments) == 2
     assert segments[0]["frameCount"] == 1
     assert segments[1]["frameCount"] == 2
-    assert controller.activeSegmentId == segments[1]["id"]
+    assert controller.selectedClipId == segments[1]["id"]
     assert controller.totalFrames == 3
     assert controller.canUndo
-    selected_id = controller.activeSegmentId
-    controller.delete_active_segment()
-    assert len(controller.editSegments) == 1
-    assert controller.activeSegmentId != selected_id
+    selected_id = controller.selectedClipId
+    controller.delete_clip()
+    assert len(controller.clips) == 1
+    assert controller.selectedClipId != selected_id
     assert controller.totalFrames == 1
     assert controller.canUndo
     assert controller.undo_edit()
     assert controller.totalFrames == 3
-    assert len(controller.editSegments) == 2
+    assert len(controller.clips) == 2
     assert controller.undo_edit()
     assert controller.totalFrames == 3
 

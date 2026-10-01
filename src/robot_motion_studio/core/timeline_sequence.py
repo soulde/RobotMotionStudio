@@ -24,7 +24,7 @@ class TimelineSequence:
 
     clips: tuple[Clip, ...]
     _starts: tuple[int, ...] = ()
-    _clip_indices: dict[str, int] | None = None
+    _clip_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         clips = tuple(self.clips)
@@ -40,7 +40,7 @@ class TimelineSequence:
             offset += clip.frame_count
         object.__setattr__(self, "clips", clips)
         object.__setattr__(self, "_starts", tuple(starts))
-        object.__setattr__(self, "_clip_indices", {clip_id: i for i, clip_id in enumerate(ids)})
+        object.__setattr__(self, "_clip_ids", ids)
 
     @property
     def frame_count(self) -> int:
@@ -69,10 +69,9 @@ class TimelineSequence:
         )
 
     def _clip_index(self, clip_id: str) -> int:
-        assert self._clip_indices is not None
         try:
-            return self._clip_indices[clip_id]
-        except KeyError as error:
+            return self._clip_ids.index(clip_id)
+        except ValueError as error:
             raise ValueError(f"unknown Clip: {clip_id}") from error
 
 

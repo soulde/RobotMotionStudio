@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from robot_motion_studio.core.editing import FrameRange
+from robot_motion_studio.core.editing import SourceFrameRange
 from robot_motion_studio.dataset.adapters.soma_bvh import (
     BVHParseError,
     compute_global_transforms,
@@ -89,7 +89,7 @@ Frame Time: 0.0333333333333333
 
     frame_count = export_bvh_clip(
         source,
-        (FrameRange(0, 2), FrameRange(4, 5)),
+        (SourceFrameRange(0, 2), SourceFrameRange(4, 5)),
         destination,
     )
 
@@ -116,7 +116,7 @@ def test_export_keeps_adjacent_ranges_in_source_order(tmp_path) -> None:
 
     count = export_bvh_clip(
         source,
-        (FrameRange(0, 1), FrameRange(1, 2)),
+        (SourceFrameRange(0, 1), SourceFrameRange(1, 2)),
         destination,
     )
 
@@ -129,7 +129,7 @@ def test_export_preserves_utf8_bom_from_source_file(tmp_path) -> None:
     destination = tmp_path / "bom_export.bvh"
     source.write_bytes(b"\xef\xbb\xbf" + SAMPLE_BVH.encode("utf-8"))
 
-    export_bvh_clip(source, (FrameRange(0, 1),), destination)
+    export_bvh_clip(source, (SourceFrameRange(0, 1),), destination)
 
     assert destination.read_bytes().startswith(b"\xef\xbb\xbfHIERARCHY")
 
@@ -140,9 +140,9 @@ def test_export_rejects_source_overwrite_and_invalid_ranges(tmp_path) -> None:
     original_bytes = source.read_bytes()
 
     with pytest.raises(BVHParseError, match="source"):
-        export_bvh_clip(source, (FrameRange(0, 1),), source)
+        export_bvh_clip(source, (SourceFrameRange(0, 1),), source)
     with pytest.raises(BVHParseError, match="outside"):
-        export_bvh_clip(source, (FrameRange(1, 3),), tmp_path / "bad.bvh")
+        export_bvh_clip(source, (SourceFrameRange(1, 3),), tmp_path / "bad.bvh")
 
     assert source.read_bytes() == original_bytes
 

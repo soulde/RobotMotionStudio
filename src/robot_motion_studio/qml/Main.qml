@@ -73,9 +73,10 @@ ApplicationWindow {
     Shortcut { sequence: "L"; enabled: !window.hasTextFocus(); onActivated: appController.forward_playback() }
     Shortcut { sequence: "Home"; enabled: !window.hasTextFocus(); onActivated: appController.home() }
     Shortcut { sequence: "End"; enabled: !window.hasTextFocus(); onActivated: appController.end() }
-    Shortcut { objectName: "setInPointShortcut"; sequence: "I"; enabled: !window.hasTextFocus() && appController.projectName !== "No Project"; onActivated: appController.set_in_point() }
-    Shortcut { objectName: "setOutPointShortcut"; sequence: "O"; enabled: !window.hasTextFocus() && appController.projectName !== "No Project"; onActivated: appController.set_out_point() }
-    Shortcut { objectName: "deleteSelectionShortcut"; sequence: "Delete"; enabled: !window.hasTextFocus() && appController.editSelectionValid; onActivated: appController.delete_selection() }
+    Shortcut { objectName: "trimLeftShortcut"; sequence: "Alt+Q"; enabled: !window.hasTextFocus(); onActivated: appController.trim_left() }
+    Shortcut { objectName: "trimRightShortcut"; sequence: "Alt+W"; enabled: !window.hasTextFocus(); onActivated: appController.trim_right() }
+    Shortcut { objectName: "trimToSelectionShortcut"; sequence: "Alt+E"; enabled: !window.hasTextFocus(); onActivated: appController.trim_to_selection() }
+    Shortcut { objectName: "deleteRangeShortcut"; sequence: "Delete"; enabled: !window.hasTextFocus(); onActivated: appController.delete_range() }
     Shortcut { objectName: "undoEditShortcut"; sequence: "Ctrl+Z"; enabled: !window.hasTextFocus() && appController.canUndo; onActivated: appController.undo_edit() }
     Shortcut { objectName: "redoEditShortcut"; sequence: "Ctrl+Shift+Z"; enabled: !window.hasTextFocus() && appController.canRedo; onActivated: appController.redo_edit() }
 
@@ -355,6 +356,27 @@ ApplicationWindow {
                         ToolTip.text: "Next frame"
                         ToolTip.visible: hovered
                         onClicked: appController.next_frame()
+                    }
+                    ToolButton {
+                        objectName: "previousTagButton"
+                        text: "|◀"
+                        ToolTip.text: "Previous Tag"
+                        enabled: appController.canGoToPreviousTag
+                        onClicked: appController.previous_tag()
+                    }
+                    ToolButton {
+                        objectName: "addTagButton"
+                        text: "+ Tag"
+                        ToolTip.text: "Add Tag at playhead"
+                        enabled: appController.projectName !== "No Project"
+                        onClicked: appController.add_tag()
+                    }
+                    ToolButton {
+                        objectName: "nextTagButton"
+                        text: "Tag ▶|"
+                        ToolTip.text: "Next Tag"
+                        enabled: appController.canGoToNextTag
+                        onClicked: appController.next_tag()
                     }
                     Button {
                         implicitHeight: window.compactControlHeight

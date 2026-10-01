@@ -124,14 +124,6 @@ class AppController(QObject):
     )
     canUndo = Property(bool, lambda self: self._history().can_undo, notify=editStateChanged)
     canRedo = Property(bool, lambda self: self._history().can_redo, notify=editStateChanged)
-    activeSegmentId = Property(
-        str,
-        lambda self: self._active_edit_state.active_segment_id if self._active_edit_state else "",
-        notify=editStateChanged,
-    )
-    editSegments = Property(
-        "QVariantList", lambda self: self._segment_maps(), notify=editStateChanged
-    )
     clips = Property("QVariantList", lambda self: self._clip_maps(), notify=editStateChanged)
     selectedClipId = Property(str, lambda self: self._selected_clip_id(), notify=editStateChanged)
     playheadClipId = Property(
@@ -156,33 +148,8 @@ class AppController(QObject):
     canGoToNextTag = Property(
         bool, lambda self: self._can_navigate_tag(1), notify=playbackStateChanged
     )
-    inFrame = Property(
-        int,
-        lambda self: (
-            self._active_edit_state.in_frame
-            if self._active_edit_state and self._active_edit_state.in_frame is not None
-            else -1
-        ),
-        notify=editStateChanged,
-    )
-    outFrame = Property(
-        int,
-        lambda self: (
-            self._active_edit_state.out_frame
-            if self._active_edit_state and self._active_edit_state.out_frame is not None
-            else -1
-        ),
-        notify=editStateChanged,
-    )
-    editSelectionValid = Property(
-        bool,
-        lambda self: bool(
-            self._active_edit_state
-            and self._active_edit_state.in_frame is not None
-            and self._active_edit_state.out_frame is not None
-            and self._active_edit_state.in_frame < self._active_edit_state.out_frame
-        ),
-        notify=editStateChanged,
+    canSplitAtPlayhead = Property(
+        bool, lambda self: self._can_split_at_playhead(), notify=playbackStateChanged
     )
     datasetDurationHours = Property(
         float, lambda self: self._dataset_duration_hours, notify=datasetStatsChanged
@@ -394,55 +361,6 @@ class AppController(QObject):
         self._pending_futures[("load", revision)] = self._executor.submit(parse_bvh, info.path)
         self._task_timer.start()
 
-    @Slot(int, int, result=bool)
-    def set_edit_selection(self, in_frame: int, out_frame: int) -> bool:
-        state = self._active_edit_state
-        if state is None:
-            return False
-        active_count = state.active_segment.frame_count
-        in_boundary = min(active_count, max(0, int(in_frame)))
-        out_boundary = min(active_count, max(0, int(out_frame)))
-        if in_boundary >= out_boundary:
-            self._set_status("Selection must include at least one frame.")
-            return False
-        updated = state.with_selection(in_boundary, out_boundary)
-        if updated != state:
-            self._active_edit_state = updated
-            self._active_edit_is_stale = False
-            self._persist_active_edit_state(dirty=True)
-            self.editStateChanged.emit()
-        return True
-
-    @Slot(result=bool)
-    def set_in_point(self) -> bool:
-        state = self._active_edit_state
-        if state is None:
-            return False
-        in_boundary = min(state.active_segment.frame_count, self.currentFrame)
-        out_boundary = state.out_frame
-        if out_boundary is not None and in_boundary >= out_boundary:
-            out_boundary = None
-        self._active_edit_state = state.with_selection(in_boundary, out_boundary)
-        self._active_edit_is_stale = False
-        self._persist_active_edit_state(dirty=True)
-        self.editStateChanged.emit()
-        return True
-
-    @Slot(result=bool)
-    def set_out_point(self) -> bool:
-        state = self._active_edit_state
-        if state is None:
-            return False
-        out_boundary = min(state.active_segment.frame_count, self.currentFrame + 1)
-        in_boundary = state.in_frame
-        if in_boundary is not None and in_boundary >= out_boundary:
-            in_boundary = None
-        self._active_edit_state = state.with_selection(in_boundary, out_boundary)
-        self._active_edit_is_stale = False
-        self._persist_active_edit_state(dirty=True)
-        self.editStateChanged.emit()
-        return True
-
     @Slot()
     def trim_left(self) -> None:
         self._edit_at_playhead(trim_left, "Trimmed left")
@@ -454,10 +372,6 @@ class AppController(QObject):
     @Slot()
     def trim_to_selection(self) -> None:
         self._edit_at_playhead(trim_to_selection, "Trimmed to selection")
-
-    @Slot()
-    def delete_selection(self) -> None:
-        self.delete_range()
 
     @Slot()
     def delete_range(self) -> None:
@@ -483,10 +397,6 @@ class AppController(QObject):
     @Slot()
     def next_tag(self) -> None:
         self._navigate_tag(1)
-
-    @Slot()
-    def delete_active_segment(self) -> None:
-        self.delete_clip()
 
     @Slot()
     def delete_clip(self) -> None:
@@ -516,10 +426,6 @@ class AppController(QObject):
         self._record_edit(state, updated, "Split clip")
 
     @Slot(str, result=bool)
-    def select_segment(self, segment_id: str) -> bool:
-        return self.select_clip(segment_id)
-
-    @Slot(str, result=bool)
     def select_clip(self, clip_id: str) -> bool:
         state = self._active_edit_state
         if state is None or not any(clip.clip_id == clip_id for clip in state.clips):
@@ -528,13 +434,10 @@ class AppController(QObject):
             return True
         updated = replace(
             state,
-            active_segment_id=clip_id,
-            in_frame=None,
-            out_frame=None,
+            selected_clip_id=clip_id,
         )
         self._active_edit_state = updated
         self._persist_active_edit_state(dirty=True)
-        self._install_active_segment()
         self.editStateChanged.emit()
         return True
 
@@ -543,9 +446,11 @@ class AppController(QObject):
         previous = self._history().undo()
         if previous is None:
             return False
+        old_location = self._playhead_location()
         self._active_edit_state = previous
         self._persist_active_edit_state(dirty=True)
-        self._install_active_segment()
+        self._install_timeline()
+        self._relocate_playhead(old_location)
         self.editStateChanged.emit()
         return True
 
@@ -554,9 +459,11 @@ class AppController(QObject):
         following = self._history().redo()
         if following is None:
             return False
+        old_location = self._playhead_location()
         self._active_edit_state = following
         self._persist_active_edit_state(dirty=True)
-        self._install_active_segment()
+        self._install_timeline()
+        self._relocate_playhead(old_location)
         self.editStateChanged.emit()
         return True
 
@@ -771,16 +678,14 @@ class AppController(QObject):
             self._project is not None
             and self._project.active_motion == self._active_motion_key
             and self._project.active_clip
-            and any(
-                clip.clip_id == self._project.active_clip for clip in state.clips
-            )
+            and any(clip.clip_id == self._project.active_clip for clip in state.clips)
         ):
-            state = replace(state, active_segment_id=self._project.active_clip)
+            state = replace(state, selected_clip_id=self._project.active_clip)
         self._active_edit_state = state
         self._active_edit_is_stale = stale_edit
         if stale_edit:
             self._edit_history.pop(self._active_motion_key, None)
-        self._install_active_segment()
+        self._install_timeline()
         self.activeMotionChanged.emit()
         self.skeletonFrameChanged.emit()
         if stale_edit:
@@ -936,19 +841,12 @@ class AppController(QObject):
         self._active_edit_state = after
         self._active_edit_is_stale = False
         self._persist_active_edit_state(dirty=True)
-        self._install_active_segment()
-        if old_location is not None and self._sequence is not None and self._clock is not None:
-            target = self._frame_for_source(old_location.source_frame)
-            self._clock.seek_frame(
-                target
-                if target is not None
-                else min(old_location.sequence_frame, self.totalFrames - 1)
-            )
-            self._emit_playback()
+        self._install_timeline()
+        self._relocate_playhead(old_location)
         self.editStateChanged.emit()
         self._set_status(status)
 
-    def _install_active_segment(self) -> None:
+    def _install_timeline(self) -> None:
         if self._source_motion is None or self._skeleton is None or self._active_edit_state is None:
             return
         self._sequence = TimelineSequence(self._active_edit_state.clips)
@@ -979,7 +877,7 @@ class AppController(QObject):
                 self._project.active_clip
                 if self._active_edit_is_stale
                 and self._project.active_motion == self._active_motion_key
-                else self._active_edit_state.active_segment_id
+                else self._active_edit_state.selected_clip_id
             ),
             dirty=self._project.dirty or dirty,
         )
@@ -991,7 +889,7 @@ class AppController(QObject):
         if self._project is None:
             return
         state = self._project.motions.get(key)
-        segment_id = state.active_segment_id if state is not None else "clip-1"
+        segment_id = state.selected_clip_id if state is not None else "clip-1"
         if self._project.active_motion != key or self._project.active_clip != segment_id:
             self._project = replace(
                 self._project,
@@ -1021,19 +919,6 @@ class AppController(QObject):
 
     def _history(self) -> EditCommandStack[MotionEditState]:
         return self._edit_history.setdefault(self._active_motion_key, EditCommandStack())
-
-    def _segment_maps(self) -> list[dict[str, object]]:
-        if self._active_edit_state is None:
-            return []
-        return [
-            {
-                "id": segment.segment_id,
-                "name": f"Clip {index + 1}",
-                "frameCount": segment.frame_count,
-                "selected": segment.segment_id == self._active_edit_state.active_segment_id,
-            }
-            for index, segment in enumerate(self._active_edit_state.segments)
-        ]
 
     def _clip_maps(self) -> list[dict[str, object]]:
         if self._active_edit_state is None or self._sequence is None:
@@ -1084,6 +969,13 @@ class AppController(QObject):
             any(tag < frame for tag in tags) if direction < 0 else any(tag > frame for tag in tags)
         )
 
+    def _can_split_at_playhead(self) -> bool:
+        location = self._playhead_location()
+        if location is None or self._active_edit_state is None:
+            return False
+        frame_count = self._active_edit_state.clip(location.clip_id).frame_count
+        return 0 < location.clip_frame < frame_count
+
     def _navigate_tag(self, direction: int) -> None:
         frame = self.currentFrame
         tags = self._tag_frames()
@@ -1095,13 +987,27 @@ class AppController(QObject):
         if candidates:
             self.seek_frame(max(candidates) if direction < 0 else min(candidates))
 
-    def _frame_for_source(self, source_frame: int) -> int | None:
+    def _frame_for_source(self, source_frame: int, preferred_clip_id: str = "") -> int | None:
         if self._sequence is None:
             return None
+        fallback: int | None = None
         for frame in range(self._sequence.frame_count):
-            if self._sequence.locate_frame(frame).source_frame == source_frame:
-                return frame
-        return None
+            location = self._sequence.locate_frame(frame)
+            if location.source_frame == source_frame:
+                if location.clip_id == preferred_clip_id:
+                    return frame
+                if fallback is None:
+                    fallback = frame
+        return fallback
+
+    def _relocate_playhead(self, old_location) -> None:
+        if old_location is None or self._sequence is None or self._clock is None:
+            return
+        target = self._frame_for_source(old_location.source_frame, old_location.clip_id)
+        self._clock.seek_frame(
+            target if target is not None else min(old_location.sequence_frame, self.totalFrames - 1)
+        )
+        self._emit_playback()
 
     @Slot()
     def fit_selected_clip(self) -> None:

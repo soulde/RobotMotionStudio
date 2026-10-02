@@ -24,6 +24,15 @@ Item {
                 / rangeModel.visibleDuration * timelineTrack.width
     }
 
+    function clipIdAtFrame(frame) {
+        var clips = playbackController.clips
+        for (var i = 0; i < clips.length; ++i) {
+            if (frame >= clips[i].start && frame < clips[i].start + clips[i].frameCount)
+                return clips[i].id
+        }
+        return ""
+    }
+
     function tagMarkers() {
         var result = []
         var clips = playbackController.clips
@@ -92,34 +101,33 @@ Item {
             }
             ToolButton { objectName: "undoButton"; text: "Undo"; enabled: root.playbackController.canUndo; onClicked: root.playbackController.undo_edit() }
             ToolButton { objectName: "redoButton"; text: "Redo"; enabled: root.playbackController.canRedo; onClicked: root.playbackController.redo_edit() }
-            Item { Layout.fillWidth: true }
-            Label { text: "Selected: " + root.playbackController.selectedClipId; color: "#929cab"; font.pixelSize: 10 }
         }
 
         Item {
-            id: clipLane
-            objectName: "clipLane"
+            id: timelineTrack
+            objectName: "timelineTrack"
+            property int clipBlockCount: clipBlockRepeater.count
             Layout.fillWidth: true
-            Layout.preferredHeight: 28
+            Layout.fillHeight: true
             clip: true
-
-            Rectangle { anchors.fill: parent; radius: 6; color: "#11151b"; border.color: "#303844" }
+            Rectangle { anchors.fill: parent; color: "#11151b" }
 
             Repeater {
+                id: clipBlockRepeater
                 model: root.playbackController.clips
                 delegate: Rectangle {
                     required property var modelData
                     required property int index
                     objectName: "clipBlock" + (index + 1)
                     x: root.frameToX(modelData.start) + 1
-                    y: 2
+                    y: 20
                     width: Math.max(2, root.frameToX(modelData.start + modelData.frameCount) - root.frameToX(modelData.start) - 2)
-                    height: clipLane.height - 4
+                    height: 24
                     radius: 5
                     color: modelData.selected ? "#3973c7ae" : "#28333c"
                     border.color: modelData.selected ? "#73c7ae" : "#46515d"
                     border.width: modelData.selected ? 2 : 1
-                    visible: x + width >= 0 && x <= clipLane.width
+                    visible: x + width >= 0 && x <= timelineTrack.width
                     z: modelData.selected ? 2 : 1
                     Label {
                         anchors.fill: parent
@@ -131,39 +139,32 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
-                    MouseArea {
-                        anchors.fill: parent
-                        acceptedButtons: Qt.LeftButton
-                        onPressed: function(mouse) {
-                            root.playbackController.select_clip(modelData.id)
-                            root.playbackController.seek_frame(root.frameAtX(parent.x + mouse.x))
-                        }
-                        onPositionChanged: function(mouse) {
-                            if (pressedButtons & Qt.LeftButton)
-                                root.playbackController.seek_frame(root.frameAtX(parent.x + mouse.x))
-                        }
-                    }
                 }
             }
-        }
 
-        Item {
-            id: timelineTrack
-            objectName: "timelineTrack"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            clip: true
-            Rectangle { anchors.fill: parent; color: "#11151b" }
-
-            Rectangle {
-                objectName: "activeTagRange"
-                x: root.frameToX(root.playbackController.activeRangeStart)
-                width: Math.max(0, root.frameToX(root.playbackController.activeRangeEnd) - x)
-                y: 19
-                height: Math.max(0, timelineTrack.height - y)
-                color: "#3873c7ae"
-                border.color: "#73c7ae"
-                border.width: 1
+            Canvas {
+                id: tagMarkerCanvas
+                objectName: "tagMarkerCanvas"
+                anchors.fill: parent
+                z: 3
+                property int markerCount: root.tagMarkers().length
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.reset()
+                    var markers = root.tagMarkers()
+                    ctx.fillStyle = "#73c7ae"
+                    for (var i = 0; i < markers.length; ++i) {
+                        var x = root.frameToX(markers[i].frame)
+                        if (x < 0 || x > width)
+                            continue
+                        ctx.beginPath()
+                        ctx.moveTo(x, 45)
+                        ctx.lineTo(x - 4, 52)
+                        ctx.lineTo(x + 4, 52)
+                        ctx.closePath()
+                        ctx.fill()
+                    }
+                }
             }
 
             Canvas {
@@ -195,20 +196,6 @@ Item {
                 }
             }
 
-            Repeater {
-                model: root.tagMarkers()
-                delegate: Rectangle {
-                    required property var modelData
-                    x: root.frameToX(modelData.frame) - 1
-                    y: 18
-                    width: 2
-                    height: timelineTrack.height - 18
-                    color: "#73c7ae"
-                    visible: x >= 0 && x <= timelineTrack.width
-                    enabled: false
-                }
-            }
-
             Rectangle {
                 objectName: "playheadMarker"
                 visible: root.playbackController.totalFrames > 0
@@ -222,12 +209,12 @@ Item {
 
             Connections {
                 target: root.rangeModel
-                function onRangeChanged() { ruler.requestPaint() }
+                function onRangeChanged() { ruler.requestPaint(); tagMarkerCanvas.requestPaint() }
             }
             Connections {
                 target: root.playbackController
-                function onPlaybackStateChanged() { ruler.requestPaint() }
-                function onEditStateChanged() { ruler.requestPaint() }
+                function onPlaybackStateChanged() { ruler.requestPaint(); tagMarkerCanvas.requestPaint() }
+                function onEditStateChanged() { ruler.requestPaint(); tagMarkerCanvas.requestPaint() }
             }
 
             MouseArea {
@@ -239,8 +226,13 @@ Item {
                 onPressed: function(mouse) {
                     lastX = mouse.x
                     panning = (mouse.buttons & Qt.MiddleButton) || (mouse.modifiers & Qt.ShiftModifier)
-                    if (!panning)
-                        root.playbackController.seek_frame(root.frameAtX(mouse.x))
+                    if (!panning) {
+                        var frame = root.frameAtX(mouse.x)
+                        var clipId = root.clipIdAtFrame(frame)
+                        if (clipId !== "")
+                            root.playbackController.select_clip(clipId)
+                        root.playbackController.seek_frame(frame)
+                    }
                 }
                 onPositionChanged: function(mouse) {
                     if (!(mouse.buttons & (Qt.LeftButton | Qt.MiddleButton)))

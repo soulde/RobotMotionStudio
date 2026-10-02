@@ -4,6 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtTest import QSignalSpy
+from PySide6.QtWidgets import QFileDialog
 
 from robot_motion_studio.app.controller import AppController
 from robot_motion_studio.core.editing import (
@@ -75,6 +76,19 @@ def test_opening_dataset_creates_a_new_project_automatically(tmp_path) -> None:
     assert scanned.wait(5000)
     assert controller.projectName == "New Project"
     assert controller.projectDirty
+
+
+def test_choose_dataset_folder_starts_in_home_directory(monkeypatch) -> None:
+    requested_directories: list[str] = []
+    monkeypatch.setattr(
+        QFileDialog,
+        "getExistingDirectory",
+        lambda parent, title, directory: requested_directories.append(directory) or "",
+    )
+
+    AppController().choose_dataset_root()
+
+    assert requested_directories == [str(Path.home())]
 
 
 def test_sequence_playback_maps_across_clips_without_changing_selection(tmp_path) -> None:

@@ -9,7 +9,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 from PySide6.QtWidgets import QFileDialog
 
 from robot_motion_studio.core.edit_commands import EditCommandStack
@@ -207,7 +207,7 @@ class AppController(QObject):
     @Slot()
     def choose_dataset_root(self) -> None:
         selected = QFileDialog.getExistingDirectory(
-            None, "Choose SOMA BVH Dataset", self._dataset_root
+            None, "Choose SOMA BVH Dataset", str(Path.home())
         )
         if selected:
             self.set_dataset_root(selected)
@@ -302,6 +302,24 @@ class AppController(QObject):
             return False
         self._set_status(f"Exported {count} frames to {Path(path).name}.")
         return True
+
+    @Slot(result="QVariantMap")
+    def export_dialog_defaults(self) -> dict[str, QUrl]:
+        """Return the initial folder and filename for the selected clip export."""
+        folder = Path(self._dataset_root).expanduser() if self._dataset_root else Path.home()
+        active_path = Path(str(self._active_motion.get("path", "")))
+        motion_name = str(self._active_motion.get("name") or active_path.stem or "motion")
+        selected_id = self._selected_clip_id()
+        clips = self._active_edit_state.clips if self._active_edit_state else ()
+        clip_number = next(
+            (index + 1 for index, clip in enumerate(clips) if clip.clip_id == selected_id),
+            1,
+        )
+        filename = f"{motion_name}_clip_{clip_number}.bvh"
+        return {
+            "folder": QUrl.fromLocalFile(str(folder)),
+            "file": QUrl.fromLocalFile(str(folder / filename)),
+        }
 
     @Slot(str)
     def set_dataset_root(self, path: str) -> None:

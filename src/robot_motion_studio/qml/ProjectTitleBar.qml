@@ -136,21 +136,101 @@ Item {
 
         ToolButton {
             objectName: "minimizeWindowButton"
-            text: "—"
+            contentItem: Item {
+                objectName: "minimizeIcon"
+                implicitWidth: 12
+                implicitHeight: 14
+                Rectangle {
+                    objectName: "minimizeStroke"
+                    anchors.centerIn: parent
+                    width: 12
+                    height: 2
+                    radius: 1
+                    color: "#e8edf4"
+                }
+            }
             ToolTip.text: "Minimize"
             ToolTip.visible: hovered
             onClicked: root.hostWindow.showMinimized()
         }
         ToolButton {
             objectName: "maximizeWindowButton"
-            text: root.hostWindow.visibility === Window.Maximized ? "❐" : "□"
+            contentItem: Item {
+                implicitWidth: 12
+                implicitHeight: 14
+
+                Item {
+                    objectName: "maximizeIcon"
+                    anchors.fill: parent
+                    visible: root.hostWindow.visibility !== Window.Maximized
+                    Rectangle {
+                        objectName: "maximizeOutline"
+                        x: 1
+                        y: 2
+                        width: 12
+                        height: 12
+                        color: "transparent"
+                        border.color: "#e8edf4"
+                        border.width: 1.5
+                    }
+                }
+                Item {
+                    objectName: "restoreIcon"
+                    anchors.fill: parent
+                    visible: root.hostWindow.visibility === Window.Maximized
+                    Rectangle {
+                        objectName: "restoreBack"
+                        x: 1
+                        y: 1
+                        width: 11
+                        height: 10
+                        color: "transparent"
+                        border.color: "#e8edf4"
+                        border.width: 1.5
+                    }
+                    Rectangle {
+                        objectName: "restoreFront"
+                        x: 0
+                        y: 4
+                        width: 11
+                        height: 10
+                        color: "#171b22"
+                        border.color: "#e8edf4"
+                        border.width: 1.5
+                    }
+                }
+            }
             ToolTip.text: root.hostWindow.visibility === Window.Maximized ? "Restore" : "Maximize"
             ToolTip.visible: hovered
             onClicked: root.toggleMaximized()
         }
         ToolButton {
+            id: closeButtonControl
             objectName: "closeWindowButton"
-            text: "×"
+            contentItem: Item {
+                objectName: "closeIcon"
+                implicitWidth: 12
+                implicitHeight: 14
+
+                Rectangle {
+                    objectName: "closeIconSlashA"
+                    anchors.centerIn: parent
+                    width: 2
+                    height: 18
+                    radius: 1
+                    color: "#e8edf4"
+                    rotation: 45
+                }
+                Rectangle {
+                    objectName: "closeIconSlashB"
+                    anchors.centerIn: parent
+                    width: 2
+                    height: 18
+                    radius: 1
+                    color: "#e8edf4"
+                    rotation: -45
+                }
+            }
             ToolTip.text: "Close"
             ToolTip.visible: hovered
             onClicked: root.requestClose()
@@ -197,6 +277,7 @@ Item {
 
     FileDialog {
         id: exportClipDialog
+        objectName: "exportClipDialog"
         title: "Export Selected Clip"
         fileMode: FileDialog.SaveFile
         nameFilters: ["BVH Motion (*.bvh)"]
@@ -258,6 +339,9 @@ Item {
     }
 
     function openExportDialog() {
+        var defaults = root.controller.export_dialog_defaults()
+        exportClipDialog.currentFolder = defaults.folder
+        exportClipDialog.selectedFile = defaults.file
         exportClipDialog.open()
     }
 }

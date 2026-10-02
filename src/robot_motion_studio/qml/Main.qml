@@ -31,6 +31,7 @@ ApplicationWindow {
     readonly property color mutedColor: "#929cab"
     readonly property color accentColor: "#73c7ae"
     readonly property int compactControlHeight: 38
+    readonly property int inputControlHeight: 34
     property bool allowClose: false
 
     function pad(value, width) {
@@ -141,7 +142,7 @@ ApplicationWindow {
 
                     TextField {
                         objectName: "searchEntry"
-                        implicitHeight: window.compactControlHeight
+                        implicitHeight: window.inputControlHeight
                         Layout.fillWidth: true
                         placeholderText: "Search motions"
                         onTextEdited: appController.set_search_query(text)
@@ -386,7 +387,7 @@ ApplicationWindow {
                     TextField {
                         id: timeEntry
                         objectName: "timeEntry"
-                        implicitHeight: window.compactControlHeight
+                        implicitHeight: window.inputControlHeight
                         Layout.preferredWidth: 100
                         horizontalAlignment: Text.AlignHCenter
                         text: window.formatTime(appController.currentTime)
@@ -408,7 +409,7 @@ ApplicationWindow {
                     TextField {
                         id: frameEntry
                         objectName: "frameEntry"
-                        implicitHeight: window.compactControlHeight
+                        implicitHeight: window.inputControlHeight
                         Layout.preferredWidth: 64
                         horizontalAlignment: Text.AlignHCenter
                         text: String(appController.currentFrame)
@@ -428,7 +429,8 @@ ApplicationWindow {
                     Label { text: "/ " + appController.totalFrames; color: window.mutedColor }
                     Item { Layout.fillWidth: true }
                     ComboBox {
-                        implicitHeight: window.compactControlHeight
+                        objectName: "speedComboBox"
+                        implicitHeight: window.inputControlHeight
                         model: ["0.1x", "0.25x", "0.5x", "1x", "1.5x", "2x", "4x"]
                         currentIndex: Math.max(0, [0.1, 0.25, 0.5, 1, 1.5, 2, 4].indexOf(appController.speed))
                         onActivated: appController.set_speed(Number(currentText.slice(0, -1)))

@@ -31,7 +31,9 @@ def create_engine(controller: AppController | None = None) -> QQmlApplicationEng
 def main(argv: Sequence[str] | None = None) -> int:
     """Launch the native desktop application."""
     app = QApplication(list(argv) if argv is not None else sys.argv)
-    engine = create_engine()
+    controller = AppController()
+    app.aboutToQuit.connect(controller.shutdown)
+    engine = create_engine(controller)
     if not engine.rootObjects():
         return 1
     return app.exec()

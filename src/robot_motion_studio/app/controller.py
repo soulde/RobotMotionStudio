@@ -12,6 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 from PySide6.QtWidgets import QFileDialog
 
+from robot_motion_studio.app.retarget_service import RetargetService
 from robot_motion_studio.core.edit_commands import EditCommandStack
 from robot_motion_studio.core.editing import (
     Clip,
@@ -67,6 +68,9 @@ class AppController(QObject):
     projectChanged = Signal()
     editStateChanged = Signal()
     projectRelinkRequired = Signal(str)
+    retargetStateChanged = Signal()
+    retargetResultChanged = Signal()
+    retargetErrorChanged = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -95,6 +99,10 @@ class AppController(QObject):
         self._playback_snapshot: PlaybackState | None = None
         self._viewport = ViewportController(self)
         self._timeline_view = TimelineViewModel(self)
+        self._retarget_service = RetargetService(self)
+        self._retarget_service.stateChanged.connect(self.retargetStateChanged)
+        self._retarget_service.resultChanged.connect(self.retargetResultChanged)
+        self._retarget_service.errorChanged.connect(self.retargetErrorChanged)
         self._status_message = "Choose a folder containing SOMA BVH files."
         self._scan_revision = 0
         self._load_revision = 0
@@ -109,6 +117,7 @@ class AppController(QObject):
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick_clock)
         self.destroyed.connect(lambda: self._executor.shutdown(wait=False, cancel_futures=True))
+        self.destroyed.connect(lambda: self._retarget_service.shutdown())
 
     datasetRoot = Property(str, lambda self: self._dataset_root, notify=datasetRootChanged)
     projectName = Property(str, lambda self: self._project_name(), notify=projectChanged)
@@ -190,6 +199,25 @@ class AppController(QObject):
     )
     viewport = Property(QObject, lambda self: self._viewport, constant=True)
     timelineView = Property(QObject, lambda self: self._timeline_view, constant=True)
+    retargetService = Property(QObject, lambda self: self._retarget_service, constant=True)
+    retargetAvailable = Property(
+        bool, lambda self: self._retarget_service.available, notify=retargetStateChanged
+    )
+    retargetBusy = Property(
+        bool, lambda self: self._retarget_service.busy, notify=retargetStateChanged
+    )
+    retargetStatus = Property(
+        str, lambda self: self._retarget_service.status, notify=retargetStateChanged
+    )
+    retargetError = Property(
+        str, lambda self: self._retarget_service.error, notify=retargetErrorChanged
+    )
+    retargetTargetNames = Property(
+        "QVariantList", lambda self: self._retarget_service.targetNames, notify=retargetStateChanged
+    )
+    retargetCurrentResult = Property(
+        object, lambda self: self._retarget_service.currentResult, notify=retargetResultChanged
+    )
     jointNames = Property(
         "QVariantList",
         lambda self: self._skeleton.joint_names if self._skeleton else [],
@@ -456,6 +484,7 @@ class AppController(QObject):
         )
         self._active_edit_state = updated
         self._persist_active_edit_state(dirty=True)
+        self._refresh_retarget_context()
         self.editStateChanged.emit()
         return True
 
@@ -502,6 +531,29 @@ class AppController(QObject):
             if state.playing:
                 self._timer.start()
             self._emit_playback()
+
+    @Slot()
+    def fit_current_frame(self) -> None:
+        self._retarget_service.fit_current_frame()
+
+    @Slot()
+    def retarget_selected_clip(self) -> None:
+        self._retarget_service.retarget_selected_clip()
+
+    @Slot(str)
+    def set_retarget_target(self, name: str) -> None:
+        self._retarget_service.set_target(name)
+
+    @Slot(str, "QVariant")
+    def set_retarget_config_value(self, path: str, value: object) -> None:
+        self._retarget_service.set_config_value(path, value)
+
+    @Slot()
+    def shutdown(self) -> None:
+        """Release asynchronous services before Qt exits."""
+        self._timer.stop()
+        self._task_timer.stop()
+        self._retarget_service.shutdown()
 
     @Slot()
     def toggle_playback(self) -> None:
@@ -728,12 +780,14 @@ class AppController(QObject):
         self._motion = None
         self._source_motion = None
         self._active_edit_state = None
+        self._sequence = None
         self._active_edit_is_stale = False
         self._active_motion_key = ""
         self._skeleton = None
         self._active_motion = {}
         self._viewport.clear()
         self._timeline_view.set_clip(0.0, 1.0)
+        self._refresh_retarget_context()
         self.activeMotionChanged.emit()
         self.playbackStateChanged.emit()
         self.skeletonFrameChanged.emit()
@@ -1074,9 +1128,18 @@ class AppController(QObject):
             self._viewport.set_frame(self._display_source_frame)
         else:
             self._playback_snapshot = None
+        self._refresh_retarget_context()
         self.playbackStateChanged.emit()
         self.skeletonFrameChanged.emit()
         self.editStateChanged.emit()
+
+    def _refresh_retarget_context(self) -> None:
+        self._retarget_service.set_context(
+            str(self._active_motion.get("path", "")),
+            self._active_edit_state,
+            self._sequence,
+            self.currentFrame,
+        )
 
     def _set_status(self, message: str) -> None:
         self._status_message = message

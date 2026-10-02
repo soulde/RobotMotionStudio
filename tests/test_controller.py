@@ -78,6 +78,52 @@ def test_opening_dataset_creates_a_new_project_automatically(tmp_path) -> None:
     assert controller.projectDirty
 
 
+def test_controller_exposes_retarget_service_without_dirtying_project() -> None:
+    controller = AppController()
+
+    assert controller.retargetService.available is False
+    assert controller.retargetService.currentResult is None
+    assert not controller.projectDirty
+
+
+def test_retarget_submission_does_not_mutate_project_or_source_motion(tmp_path) -> None:
+    root = tmp_path / "dataset"
+    source_path = root / "walk.bvh"
+    _write_motion(source_path)
+    controller = AppController()
+    scanned = QSignalSpy(controller.datasetScanned)
+    controller.new_project(str(root))
+    assert scanned.wait(5000)
+    loaded = QSignalSpy(controller.motionLoaded)
+    controller.load_motion(0)
+    assert loaded.wait(5000)
+    source_before = source_path.read_bytes()
+    project_before = controller._project
+
+    class FakeWorker:
+        def start(self) -> None:
+            pass
+
+        def submit(self, request) -> None:
+            self.request = request
+
+        def poll(self):
+            return []
+
+        def stop(self, timeout_seconds: float = 2.0) -> None:
+            pass
+
+    worker = FakeWorker()
+    controller.retargetService._available = True
+    controller.retargetService._worker_factory = lambda: worker
+    controller.retarget_selected_clip()
+
+    assert worker.request.motion_path == str(source_path)
+    assert controller._project is project_before
+    assert source_path.read_bytes() == source_before
+    controller.shutdown()
+
+
 def test_choose_dataset_folder_starts_in_home_directory(monkeypatch) -> None:
     requested_directories: list[str] = []
     monkeypatch.setattr(

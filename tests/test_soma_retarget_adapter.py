@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from contextlib import contextmanager
 
 import numpy as np
 import pytest
@@ -62,11 +63,13 @@ def _fakes():
     calls: dict[str, object] = {}
 
     def load_bvh(path: str):
+        calls.setdefault("events", []).append("load")
         calls["path"] = path
         return skeleton, original
 
     class Pipeline:
         def __init__(self, source_skeleton, source_type, target, config):
+            calls.setdefault("events", []).append("pipeline")
             calls["pipeline_args"] = (source_skeleton, source_type, target, config)
 
         def add_input_motions(self, buffers, offsets, scale_animation):
@@ -81,6 +84,7 @@ def _fakes():
         return Pipeline(*args)
 
     def robot_fk(outputs, pipeline, source_buffer):
+        calls.setdefault("events", []).append("fk")
         calls["fk_output_count"] = len(outputs)
         calls["fk_input_frames"] = source_buffer.num_frames
         return (
@@ -129,6 +133,28 @@ def test_fit_current_frame_passes_a_single_original_pose() -> None:
 
     assert result.joint_values.shape == (1, 2, 7)
     assert calls["executed_frames"].tolist() == [[6.0, 7.0]]
+
+
+def test_fit_current_frame_scopes_entire_adapter_to_cpu_but_clip_does_not() -> None:
+    calls, load_bvh, pipeline_factory, robot_fk = _fakes()
+    calls["events"] = []
+
+    @contextmanager
+    def device_scope(device: str):
+        calls["events"].append(f"enter:{device}")  # type: ignore[union-attr]
+        yield
+        calls["events"].append(f"exit:{device}")  # type: ignore[union-attr]
+
+    adapter = SomaRetargetAdapter(load_bvh, pipeline_factory, robot_fk, device_scope=device_scope)
+
+    adapter.run(_request(operation="fit_frame", source_frames=(3,), timeline_frames=(19,)))
+
+    assert calls["events"] == ["enter:cpu", "load", "pipeline", "fk", "exit:cpu"]
+
+    calls["events"] = []
+    adapter.run(_request())
+
+    assert calls["events"] == ["load", "pipeline", "fk"]
 
 
 @pytest.mark.parametrize("failure", ["missing target", "missing config"])

@@ -233,6 +233,7 @@ Zoom 最终应能覆盖：
 - 可选 `retarget` extra 固定使用用户 fork `soma-retargeter@cv0.1.0`；基础应用仍兼容 Python 3.11，retarget extra 要求 Python 3.12+。
 - Newton、Warp 与 fork 仅在 spawned worker 中加载；Qt 主进程通过异步消息提交拟合请求并丢弃过期结果。
 - Fit Current Frame 与 Retarget Clip 直接处理源 BVH 帧，保留帧率与时间轴映射，不修改源数据。
+- Fit Current Frame 在 worker 中使用 CPU，避免调参占用 GPU；Retarget Clip 保持 Warp 默认设备策略，通常使用可用 GPU。
 - 右侧 Inspector 从 fork 的机器人 registry 加载目标和默认配置；首批内置目标为 `unitree_g1`、`unitree_h2`、`booster_t1`、`agibot-a3t3`、`agibot_x2ultra`，插件可扩展。
 - 用户目标选择与支持的配置覆盖保存在用户级 Qt 设置中，不写入 `.rmsproj`。
 - 视口提供 Source、Scaled Skeleton、Robot、Overlay 和 Side-by-side 显示模式；Live Fit 对配置修改使用 75 ms debounce。

@@ -47,7 +47,7 @@ uv sync --extra dev --extra retarget
 
 Open **Retarget** beside the viewport to discover configured SOMA robot targets from the pinned `soma-retargeter` fork (`cv0.1.0`). The fork's built-in targets include `unitree_g1`, `unitree_h2`, `booster_t1`, `agibot-a3t3`, and `agibot_x2ultra`; installed target plugins may add more. Default solver and scaler configs are read from the selected target's assets in the installed fork. RMS stores only supported user overrides and target selection in user-local Qt settings, not in `.rmsproj` files.
 
-Use **Fit Current Frame** for a one-pose preview or **Retarget Clip** for the selected timeline Clip. Live Fit reruns the current pose after config changes with a 75 ms debounce. The viewport can show `source`, `scaled`, `robot`, `overlay`, or `side_by_side` layers. Retargeting runs in a separate spawned process so Newton work does not block the UI. Source BVH data remains read-only; retargeting does not rewrite or export over source files.
+Use **Fit Current Frame** for a one-pose preview or **Retarget Clip** for the selected timeline Clip. Single-frame fits use the CPU so parameter tuning does not occupy the GPU; Clip retargeting uses Warp's default device (the available GPU by default). Live Fit reruns the current pose after config changes with a 75 ms debounce. The viewport can show `source`, `scaled`, `robot`, `overlay`, or `side_by_side` layers. Retargeting runs in a separate spawned process so Newton work does not block the UI. Source BVH data remains read-only; retargeting does not rewrite or export over source files.
 
 ## Projects and timeline editing
 

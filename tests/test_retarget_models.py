@@ -99,6 +99,7 @@ def test_result_preserves_optional_scaled_skeleton_layer() -> None:
         scaled_joint_names=("root", "hand"),
         scaled_parent_indices=(-1, 0),
         scaled_joint_positions=positions,
+        scaled_joint_orientations=np.tile([0.0, 0.0, 0.0, 1.0], (2, 2, 1)),
     )
     positions[0, 0, 0] = 5.0
 
@@ -115,4 +116,34 @@ def test_result_rejects_partial_or_misaligned_scaled_skeleton_layer() -> None:
             scaled_joint_names=("root", "hand"),
             scaled_parent_indices=(-1, 0),
             scaled_joint_positions=np.zeros((1, 2, 3)),
+            scaled_joint_orientations=np.tile([0.0, 0.0, 0.0, 1.0], (2, 2, 1)),
+        )
+
+
+def test_result_preserves_scaled_world_orientations_as_read_only_xyzw_quaternions() -> None:
+    orientations = np.zeros((2, 2, 4))
+    orientations[..., 3] = 1.0
+    result = _result(
+        scaled_joint_names=("root", "hand"),
+        scaled_parent_indices=(-1, 0),
+        scaled_joint_positions=np.zeros((2, 2, 3)),
+        scaled_joint_orientations=orientations,
+    )
+
+    assert result.scaled_joint_orientations.shape == (2, 2, 4)
+    assert result.scaled_joint_orientations[0, 0].tolist() == [0.0, 0.0, 0.0, 1.0]
+    assert not result.scaled_joint_orientations.flags.writeable
+
+
+@pytest.mark.parametrize(
+    "orientations",
+    [np.zeros((1, 2, 4)), np.full((2, 2, 4), np.nan)],
+)
+def test_result_rejects_invalid_scaled_orientation_array(orientations: np.ndarray) -> None:
+    with pytest.raises(ValueError, match="scaled_joint_orientations"):
+        _result(
+            scaled_joint_names=("root", "hand"),
+            scaled_parent_indices=(-1, 0),
+            scaled_joint_positions=np.zeros((2, 2, 3)),
+            scaled_joint_orientations=orientations,
         )

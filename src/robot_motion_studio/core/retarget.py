@@ -72,6 +72,7 @@ class RetargetResult:
     scaled_joint_names: tuple[str, ...] | None = None
     scaled_parent_indices: tuple[int, ...] | None = None
     scaled_joint_positions: np.ndarray | None = None
+    scaled_joint_orientations: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.request_id <= 0 or self.config_revision < 0:
@@ -121,10 +122,12 @@ class RetargetResult:
             self.scaled_joint_names,
             self.scaled_parent_indices,
             self.scaled_joint_positions,
+            self.scaled_joint_orientations,
         )
         scaled_names: tuple[str, ...] | None = None
         scaled_parents: tuple[int, ...] | None = None
         scaled_positions: np.ndarray | None = None
+        scaled_orientations: np.ndarray | None = None
         if any(value is not None for value in scaled_fields):
             if any(value is None for value in scaled_fields):
                 raise ValueError("scaled skeleton fields must be provided together")
@@ -150,7 +153,21 @@ class RetargetResult:
                 )
             if not np.isfinite(scaled_positions).all():
                 raise ValueError("scaled_joint_positions must contain only finite values")
+            scaled_orientations = np.array(
+                self.scaled_joint_orientations, dtype=np.float64, copy=True
+            )
+            if scaled_orientations.shape != (frame_count, scaled_count, 4):
+                raise ValueError(
+                    "scaled_joint_orientations must have shape [frames, scaled_joints, 4]"
+                )
+            if not np.isfinite(scaled_orientations).all():
+                raise ValueError("scaled_joint_orientations must contain only finite values")
+            norms = np.linalg.norm(scaled_orientations, axis=-1, keepdims=True)
+            if np.any(norms <= np.finfo(np.float64).eps):
+                raise ValueError("scaled_joint_orientations must contain non-zero quaternions")
+            scaled_orientations /= norms
             scaled_positions.setflags(write=False)
+            scaled_orientations.setflags(write=False)
 
         object.__setattr__(self, "source_frame_indices", source_frames)
         object.__setattr__(self, "timeline_frame_indices", timeline_frames)
@@ -161,6 +178,7 @@ class RetargetResult:
         object.__setattr__(self, "scaled_joint_names", scaled_names)
         object.__setattr__(self, "scaled_parent_indices", scaled_parents)
         object.__setattr__(self, "scaled_joint_positions", scaled_positions)
+        object.__setattr__(self, "scaled_joint_orientations", scaled_orientations)
 
 
 @dataclass(frozen=True, slots=True)

@@ -24,7 +24,10 @@ def _defaults(iterations: int = 24, scale: float = 1.0) -> dict[str, object]:
                 }
             },
         },
-        "scaler": {"human_scale_ratio": scale},
+        "scaler": {
+            "human_scale_ratio": scale,
+            "human_joint_offsets": {"Hips": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]},
+        },
     }
 
 
@@ -49,7 +52,10 @@ def test_preferences_round_trip_target_and_supported_config_overrides(tmp_path) 
     assert restored.effective_config("unitree_g1", _defaults()) == {
         **_defaults(),
         "retargeter": {**_defaults()["retargeter"], "ik_iterations": 32},
-        "scaler": {"human_scale_ratio": 0.92},
+        "scaler": {
+            "human_scale_ratio": 0.92,
+            "human_joint_offsets": _defaults()["scaler"]["human_joint_offsets"],
+        },
     }
 
 
@@ -98,3 +104,30 @@ def test_invalid_or_unknown_saved_overrides_fall_back_to_current_fork_defaults(t
     assert preferences.effective_config(
         "unitree_g1", _defaults(iterations=40, scale=1.1)
     ) == _defaults(iterations=40, scale=1.1)
+
+
+def test_joint_local_transform_override_round_trips_and_normalizes_quaternion(tmp_path) -> None:
+    preferences = RetargetPreferences(_settings(tmp_path))
+    offset = [[0.1, -0.2, 0.3], [0.0, 0.0, 2.0, 2.0]]
+
+    assert preferences.set_override(
+        "unitree_g1", "scaler.human_joint_offsets.Hips", offset, _defaults()
+    )
+
+    restored = RetargetPreferences(_settings(tmp_path))
+    actual = restored.effective_config("unitree_g1", _defaults())
+    assert actual["scaler"]["human_joint_offsets"]["Hips"] == [
+        [0.1, -0.2, 0.3],
+        [0.0, 0.0, 2**-0.5, 2**-0.5],
+    ]
+
+
+def test_joint_local_transform_override_rejects_zero_quaternion_and_unknown_joint(tmp_path) -> None:
+    preferences = RetargetPreferences(_settings(tmp_path))
+
+    assert not preferences.set_override(
+        "unitree_g1", "scaler.human_joint_offsets.Hips", [[0, 0, 0], [0, 0, 0, 0]], _defaults()
+    )
+    assert not preferences.set_override(
+        "unitree_g1", "scaler.human_joint_offsets.Unknown", [[0, 0, 0], [0, 0, 0, 1]], _defaults()
+    )

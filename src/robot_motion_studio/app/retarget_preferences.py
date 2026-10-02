@@ -125,6 +125,8 @@ def _iter_leaves(values: Mapping[str, object], prefix: str = ""):
 
 
 def _valid_override(path: str, value: object, default: object) -> bool:
+    if path.startswith("scaler.human_joint_offsets."):
+        return _valid_joint_offset(value) and _valid_joint_offset(default)
     if path == "retargeter.ik_iterations":
         return isinstance(value, int) and not isinstance(value, bool) and value > 0
     if path in (
@@ -144,9 +146,39 @@ def _valid_override(path: str, value: object, default: object) -> bool:
 
 
 def _coerce(value: object, default: object) -> object:
+    if isinstance(default, list) and len(default) == 2 and _valid_joint_offset(default):
+        return _normalize_joint_offset(value)
     if isinstance(default, float) and isinstance(value, (int, float)):
         return float(value)
     return value
+
+
+def _valid_joint_offset(value: object) -> bool:
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return False
+    translation, rotation = value
+    if not isinstance(translation, (list, tuple)) or len(translation) != 3:
+        return False
+    if not isinstance(rotation, (list, tuple)) or len(rotation) != 4:
+        return False
+    numbers = (*translation, *rotation)
+    if any(
+        isinstance(number, bool)
+        or not isinstance(number, (int, float))
+        or not math.isfinite(float(number))
+        for number in numbers
+    ):
+        return False
+    return math.sqrt(sum(float(component) ** 2 for component in rotation)) > math.ulp(1.0)
+
+
+def _normalize_joint_offset(value: object) -> list[list[float]]:
+    translation, rotation = value  # type: ignore[misc]
+    norm = math.sqrt(sum(float(component) ** 2 for component in rotation))
+    return [
+        [float(component) for component in translation],
+        [float(component) / norm for component in rotation],
+    ]
 
 
 def _merge(target: dict[str, object], overrides: Mapping[str, object]) -> None:

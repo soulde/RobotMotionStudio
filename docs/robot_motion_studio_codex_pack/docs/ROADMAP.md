@@ -1,14 +1,14 @@
 # Roadmap
 
-## v0.1.0 — Dataset Playback & Management
+## v0.1.0 — Dataset Playback, Management & Timeline Editing
 
 ### 版本目标
 
 实现一个真正可用的：
 
-> SOMA BVH Dataset Browser + Motion Player
+> SOMA BVH Dataset Browser + Motion Player + Non-destructive Motion Editor
 
-本版本不修改数据，不实现 Retarget。
+本版本包含项目文件与非破坏性时间轴编辑：编辑状态保存在 `.rmsproj` 项目文件中，源 BVH 始终保持不变。此版本不实现 Retarget。
 
 ### Dataset Manager
 
@@ -207,56 +207,26 @@ Zoom 最终应能覆盖：
 
 ---
 
-## v0.1.1 — Timeline Editing
+### Project-based Timeline Editing (included in v0.1.0)
 
-### 版本目标
-
-把播放器升级为 Motion Editor。
+当前版本在播放器时间轴上直接编辑多个 Clip，并用 Tag 定义 Clip 内的编辑范围。
 
 ### 功能
 
-- In Point / Out Point
-- 鼠标区间选择
-- Trim Left
-- Trim Right
-- Trim To Selection
-- Delete Selected Range
-- 默认 Ripple Delete
-- Split At Playhead
-- Undo / Redo
-- Save
-- Save As
-- Export Clip
+- 打开数据集时自动创建绑定该数据集的 New Project；`.rmsproj` 可记录同一数据集多个动作的编辑状态。
+- 多个 Clip 共用一条时间轴与单一播放时钟，播放、帧号、时间和视口保持同步。
+- Split 在播放头处分割当前 Clip，只记录源帧范围，不复制或改写 BVH 数据。
+- 每个 Clip 的起止边界隐式形成范围；Tag 标记 Clip 内的范围边界，Tag 与范围不会跨 Clip。
+- Trim Left、Trim Right、Trim to Selection 和 Delete Range 作用于播放头所在的 Tag Range；快捷键分别为 `Alt+Q`、`Alt+W`、`Alt+E` 和 `Delete`。
+- Delete Clip 与 Export Clip 作用于当前选中的 Clip；Clip 选择与播放头所在 Clip 相互独立。
+- 支持 Undo / Redo、项目 Save / Save As，以及所选 Clip 导出为独立 BVH。
+- 源 BVH 始终只读；项目保存编辑引用与 Tag，不保存或覆盖源动作数据。
 
-快捷键：
-
-```text
-I             Set In
-O             Set Out
-Delete        Delete selection
-Ctrl+Z        Undo
-Ctrl+Shift+Z  Redo
-```
-
-### Non-destructive Editing
-
-编辑过程中不要立即修改原始 BVH。
-
-使用逻辑编辑状态，例如：
-
-```python
-EditState:
-    trim_start
-    trim_end
-    deleted_ranges
-    split_points
-```
-
-真正 Save / Export 时应用编辑。
+时间轴与播放栏提供 Split、Delete Clip、Export Clip、Undo、Redo、Fit Timeline、Fit Clip，以及 Add / Previous / Next Tag 操作。
 
 ---
 
-## v0.1.2 — SOMA Retarget Backend & Live Preview
+## v0.1.1 — SOMA Retarget Backend & Live Preview
 
 ### 版本目标
 
@@ -381,7 +351,7 @@ Retarget Clip
 
 ---
 
-## v0.1.3+ Backlog
+## v0.1.2+ Backlog
 
 暂不冻结：
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from math import isfinite
 from typing import Literal
@@ -177,4 +178,41 @@ class RetargetFailure:
             raise ValueError("message must not be empty")
 
 
-__all__ = ["RetargetFailure", "RetargetRequest", "RetargetResult"]
+@dataclass(frozen=True, slots=True)
+class RetargetTargetConfig:
+    """Fork-owned defaults for one configured robot target."""
+
+    name: str
+    retargeter_config: dict[str, object]
+    scaler_config: dict[str, object]
+
+    def __post_init__(self) -> None:
+        if not self.name.strip():
+            raise ValueError("target name must not be empty")
+        object.__setattr__(self, "retargeter_config", copy.deepcopy(self.retargeter_config))
+        object.__setattr__(self, "scaler_config", copy.deepcopy(self.scaler_config))
+
+
+@dataclass(frozen=True, slots=True)
+class RetargetCatalog:
+    """Spawn-worker response containing supported SOMA targets and their defaults."""
+
+    targets: tuple[RetargetTargetConfig, ...]
+    error: str = ""
+
+    def __post_init__(self) -> None:
+        targets = tuple(self.targets)
+        if any(not isinstance(target, RetargetTargetConfig) for target in targets):
+            raise ValueError("targets must contain RetargetTargetConfig values")
+        if len({target.name for target in targets}) != len(targets):
+            raise ValueError("target names must be unique")
+        object.__setattr__(self, "targets", targets)
+
+
+__all__ = [
+    "RetargetCatalog",
+    "RetargetFailure",
+    "RetargetRequest",
+    "RetargetResult",
+    "RetargetTargetConfig",
+]

@@ -8,8 +8,14 @@ from importlib.util import find_spec
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
+from robot_motion_studio.app.retarget_preferences import RetargetPreferences
 from robot_motion_studio.core.editing import MotionEditState
-from robot_motion_studio.core.retarget import RetargetFailure, RetargetRequest, RetargetResult
+from robot_motion_studio.core.retarget import (
+    RetargetCatalog,
+    RetargetFailure,
+    RetargetRequest,
+    RetargetResult,
+)
 from robot_motion_studio.core.timeline_sequence import TimelineSequence
 from robot_motion_studio.retarget.sequence import location_for_playhead, source_frames_for_clip
 from robot_motion_studio.retarget.worker import RetargetWorker, WorkerMessage
@@ -36,14 +42,27 @@ class RetargetService(QObject):
         worker_factory: Callable[[], object] = RetargetWorker,
         dependency_available: Callable[[], bool] = _retarget_extra_available,
         target_names: Sequence[str] = (),
+        preferences: RetargetPreferences | None = None,
     ) -> None:
         super().__init__(parent)
         self._worker_factory = worker_factory
         self._dependency_available = dependency_available
         self._available = bool(dependency_available())
         self._target_names = tuple(target_names)
-        self._target = self._target_names[0] if self._target_names else "unitree_g1"
+        self._preferences = preferences or RetargetPreferences()
+        preferred_target = self._preferences.target_name
+        self._target = (
+            preferred_target
+            if preferred_target
+            and (not self._target_names or preferred_target in self._target_names)
+            else self._target_names[0]
+            if self._target_names
+            else "unitree_g1"
+        )
         self._config: dict[str, object] = {}
+        self._target_defaults: dict[str, dict[str, object]] = {}
+        self._catalog_loading = False
+        self._live_fit = False
         self._config_revision = 0
         self._next_request_id = 1
         self._active_request_id: int | None = None
@@ -66,6 +85,10 @@ class RetargetService(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(30)
         self._timer.timeout.connect(self._poll_worker)
+        self._live_timer = QTimer(self)
+        self._live_timer.setSingleShot(True)
+        self._live_timer.setInterval(75)
+        self._live_timer.timeout.connect(self.fit_current_frame)
 
     available = Property(bool, lambda self: self._available, notify=stateChanged)
     busy = Property(bool, lambda self: self._busy, notify=stateChanged)
@@ -78,6 +101,8 @@ class RetargetService(QObject):
     )
     config = Property("QVariantMap", lambda self: copy.deepcopy(self._config), notify=stateChanged)
     configRevision = Property(int, lambda self: self._config_revision, notify=stateChanged)
+    liveFit = Property(bool, lambda self: self._live_fit, notify=stateChanged)
+    catalogLoading = Property(bool, lambda self: self._catalog_loading, notify=stateChanged)
     active_request_id = Property(object, lambda self: self._active_request_id, notify=stateChanged)
 
     def set_context(
@@ -160,14 +185,63 @@ class RetargetService(QObject):
         if target == self._target:
             return
         self._target = target
+        self._preferences.set_target_name(target)
+        defaults = self._target_defaults.get(target)
+        if defaults is not None:
+            self._config = self._preferences.effective_config(target, defaults)
         self._configuration_changed()
+
+    @Slot()
+    def refresh_targets(self) -> None:
+        """Load fork-owned targets and defaults through the isolated worker."""
+        if not self._available or self._catalog_loading:
+            return
+        try:
+            if self._worker is None:
+                self._worker = self._worker_factory()
+                self._worker_started = False
+            if not self._worker_started:
+                self._worker.start()
+                self._worker_started = True
+            self._worker.load_catalog()
+        except Exception as error:  # noqa: BLE001 - catalog failures are user-visible.
+            self._error = str(error).splitlines()[0] or "Could not load robot targets."
+            self._set_status("failed")
+            self.errorChanged.emit()
+            return
+        self._catalog_loading = True
+        self._set_status("loading_targets")
+        self._timer.start()
+
+    @Slot(bool)
+    def set_live_fit(self, enabled: bool) -> None:
+        self._live_fit = bool(enabled)
+        self._live_timer.stop()
+        if self._live_fit and self._sequence is not None and self._edit_state is not None:
+            self._live_timer.start()
+        self.stateChanged.emit()
 
     @Slot(str, "QVariant")
     def set_config_value(self, path: str, value: object) -> None:
         """Set a supported dotted config key without mutating fork-owned data."""
-        keys = tuple(part.strip() for part in path.split("."))
+        normalized = path.strip()
+        if "." not in normalized:
+            normalized = f"retargeter.{normalized}"
+        keys = tuple(part.strip() for part in normalized.split("."))
         if not path.strip() or any(not key for key in keys):
             self._fail_without_request("Configuration key path must not be empty.")
+            return
+        if self._target in self._target_defaults:
+            dotted = ".".join(keys)
+            defaults = self._target_defaults[self._target]
+            if not self._preferences.set_override(self._target, dotted, value, defaults):
+                self._fail_without_request(f"Unsupported or invalid retarget setting: {dotted}")
+                return
+            updated = self._preferences.effective_config(self._target, defaults)
+            if updated == self._config:
+                return
+            self._config = updated
+            self._configuration_changed()
             return
         updated = copy.deepcopy(self._config)
         branch = updated
@@ -190,6 +264,7 @@ class RetargetService(QObject):
     def shutdown(self) -> None:
         """Stop the Qt poller and ask the worker to exit within its bounded timeout."""
         self._timer.stop()
+        self._live_timer.stop()
         if self._worker is not None:
             try:
                 self._worker.stop(timeout_seconds=2.0)
@@ -276,6 +351,34 @@ class RetargetService(QObject):
             self.errorChanged.emit()
             return
         for message in messages:
+            if isinstance(message, RetargetCatalog):
+                self._catalog_loading = False
+                if message.error or not message.targets:
+                    self._error = message.error or "No configured SOMA robot targets were found."
+                    self._set_status("failed")
+                    self.errorChanged.emit()
+                    continue
+                self._target_defaults = {
+                    target.name: {
+                        "retargeter": copy.deepcopy(target.retargeter_config),
+                        "scaler": copy.deepcopy(target.scaler_config),
+                    }
+                    for target in message.targets
+                }
+                self._target_names = tuple(target.name for target in message.targets)
+                preferred = self._preferences.target_name
+                self._target = (
+                    preferred if preferred in self._target_names else self._target_names[0]
+                )
+                self._preferences.set_target_name(self._target)
+                self._config = self._preferences.effective_config(
+                    self._target, self._target_defaults[self._target]
+                )
+                self._configuration_changed()
+                self._error = ""
+                self.errorChanged.emit()
+                self._set_status("idle")
+                continue
             if message.request_id != self._active_request_id:
                 continue
             if message.config_revision != self._config_revision:
@@ -318,6 +421,8 @@ class RetargetService(QObject):
         self._config_revision += 1
         self._invalidate_active()
         self.stateChanged.emit()
+        if self._live_fit:
+            self._live_timer.start()
 
     def _fail_without_request(self, message: str) -> None:
         self._error = message

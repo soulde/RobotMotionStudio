@@ -7,7 +7,13 @@ import time
 import numpy as np
 import pytest
 
-from robot_motion_studio.core.retarget import RetargetFailure, RetargetRequest, RetargetResult
+from robot_motion_studio.core.retarget import (
+    RetargetCatalog,
+    RetargetFailure,
+    RetargetRequest,
+    RetargetResult,
+    RetargetTargetConfig,
+)
 from robot_motion_studio.retarget.worker import RetargetWorker
 
 
@@ -75,6 +81,23 @@ def slow_adapter_factory() -> SlowAdapter:
     return SlowAdapter()
 
 
+class CatalogAdapter(FakeAdapter):
+    def list_targets(self) -> RetargetCatalog:
+        return RetargetCatalog(
+            (
+                RetargetTargetConfig(
+                    "unitree_g1",
+                    {"ik_iterations": 24},
+                    {"human_scale_ratio": 1.0},
+                ),
+            )
+        )
+
+
+def catalog_adapter_factory() -> CatalogAdapter:
+    return CatalogAdapter()
+
+
 def _wait_for_message(worker: RetargetWorker, timeout: float = 3.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -112,6 +135,21 @@ def test_worker_converts_adapter_errors_to_traceback_free_failures() -> None:
 
     assert messages == [RetargetFailure(1, 0, "invalid target")]
     assert "Traceback" not in messages[0].message
+
+
+def test_worker_fetches_target_catalog_inside_spawned_process() -> None:
+    worker = RetargetWorker(catalog_adapter_factory)
+    worker.start()
+    try:
+        worker.load_catalog()
+        messages = _wait_for_message(worker)
+    finally:
+        worker.stop()
+
+    assert len(messages) == 1
+    assert isinstance(messages[0], RetargetCatalog)
+    assert messages[0].targets[0].name == "unitree_g1"
+    assert messages[0].targets[0].retargeter_config["ik_iterations"] == 24
 
 
 def test_worker_exit_while_processing_fails_pending_request() -> None:

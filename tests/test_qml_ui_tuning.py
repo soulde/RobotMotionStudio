@@ -217,3 +217,93 @@ print(json.dumps({
     assert values["fitClipStart"] == 0.0
     assert values["shortcutDisabledForText"]
     assert values["shortcutsEnabledWithoutText"]
+
+
+def test_retarget_inspector_controls_feedback_and_project_isolation() -> None:
+    environment = os.environ.copy()
+    environment["QT_QPA_PLATFORM"] = "offscreen"
+    script = r"""
+import json
+import tempfile
+from pathlib import Path
+from PySide6.QtCore import QObject, QSettings
+from PySide6.QtWidgets import QApplication
+from robot_motion_studio.app.bootstrap import create_engine
+from robot_motion_studio.app.retarget_preferences import RetargetPreferences
+
+app = QApplication([])
+engine = create_engine()
+controller = engine._app_controller
+service = controller.retargetService
+settings = QSettings(
+    str(Path(tempfile.gettempdir()) / "rms-retarget-qml-test.ini"),
+    QSettings.Format.IniFormat,
+)
+settings.clear()
+service._preferences = RetargetPreferences(settings)
+window = engine.rootObjects()[0]
+window.show()
+app.processEvents()
+before_dirty = controller.projectDirty
+drawer = window.findChild(QObject, "retargetInspectorDrawer")
+button = window.findChild(QObject, "openRetargetInspectorButton")
+assert drawer is not None and button is not None
+button.click()
+app.processEvents()
+objects = {name: window.findChild(QObject, name) for name in (
+    "retargetInspector", "retargetTargetCombo", "retargetViewModeCombo",
+    "retargetLiveFitCheckBox", "retargetScaleRatioField",
+    "retargetIterationsSpinBox", "fitCurrentRetargetButton",
+    "retargetClipButton", "retargetStatusLabel", "retargetUnavailableLabel",
+)}
+assert not [name for name, item in objects.items() if item is None]
+assert objects["retargetUnavailableLabel"].property("visible")
+assert "uv sync --extra retarget" in objects["retargetUnavailableLabel"].property("text")
+controller.viewport.set_view_mode("overlay")
+app.processEvents()
+assert objects["retargetViewModeCombo"].property("currentText") == "overlay"
+assert not objects["fitCurrentRetargetButton"].property("enabled")
+assert not objects["retargetClipButton"].property("enabled")
+
+# Config preferences belong to the user settings, not the current RMS project.
+service._target_defaults[service.target] = {
+    "retargeter": {"ik_iterations": 24},
+    "scaler": {"human_scale_ratio": 1.0},
+}
+service._config = service._target_defaults[service.target].copy()
+controller.set_retarget_config_value("retargeter.ik_iterations", 32)
+assert controller.projectDirty == before_dirty
+
+service._available = True
+service._busy = True
+service._status = "running"
+service.stateChanged.emit()
+app.processEvents()
+assert objects["retargetStatusLabel"].property("text") == "Retargeting…"
+assert not objects["fitCurrentRetargetButton"].property("enabled")
+service._busy = False
+service._error = "solver configuration failed"
+service._status = "failed"
+service.errorChanged.emit()
+service.stateChanged.emit()
+app.processEvents()
+error_label = window.findChild(QObject, "retargetErrorLabel")
+assert error_label is not None and error_label.property("visible")
+assert error_label.property("text") == "solver configuration failed"
+assert controller.projectDirty == before_dirty
+print(json.dumps({"projectDirty": controller.projectDirty, "viewMode": controller.viewport.viewMode}))
+settings.clear()
+controller.shutdown()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=15,
+    )
+
+    assert result.returncode == 0, result.stderr
+    values = json.loads(result.stdout)
+    assert values["viewMode"] == "overlay"

@@ -7,9 +7,14 @@ import queue
 from collections.abc import Callable
 from typing import TypeAlias
 
-from robot_motion_studio.core.retarget import RetargetFailure, RetargetRequest, RetargetResult
+from robot_motion_studio.core.retarget import (
+    RetargetCatalog,
+    RetargetFailure,
+    RetargetRequest,
+    RetargetResult,
+)
 
-WorkerMessage: TypeAlias = RetargetResult | RetargetFailure
+WorkerMessage: TypeAlias = RetargetResult | RetargetFailure | RetargetCatalog
 AdapterFactory: TypeAlias = Callable[[], object]
 
 
@@ -31,6 +36,18 @@ def _worker_main(
         if message == ("stop",):
             return
         command, request = message
+        if command == "catalog":
+            try:
+                if adapter is None:
+                    adapter = adapter_factory()
+                catalog = adapter.list_targets()
+                if not isinstance(catalog, RetargetCatalog):
+                    raise TypeError("adapter returned an invalid target catalog")
+            except Exception as error:  # noqa: BLE001 - report catalog errors via typed IPC.
+                detail = str(error).splitlines()[0][:500].strip()
+                catalog = RetargetCatalog((), detail or "Robot target catalog is unavailable.")
+            results.put(catalog)
+            continue
         if command != "run" or not isinstance(request, RetargetRequest):
             continue
         try:
@@ -62,7 +79,7 @@ class RetargetWorker:
         self._results: multiprocessing.queues.Queue | None = None
         self._pending_requests: dict[int, RetargetRequest] = {}
         self._terminal_messages: list[WorkerMessage] = []
-        self._failure_reported = False
+        self._catalog_pending = False
 
     def start(self) -> None:
         """Start the child process if it is not already running."""
@@ -77,7 +94,6 @@ class RetargetWorker:
             daemon=True,
         )
         self._process.start()
-        self._failure_reported = False
 
     def submit(self, request: RetargetRequest) -> None:
         """Queue one RMS request; process startup remains an explicit service choice."""
@@ -92,6 +108,15 @@ class RetargetWorker:
             self._pending_requests.pop(request.request_id, None)
             raise
 
+    def load_catalog(self) -> None:
+        """Ask the child to query fork-owned SOMA targets and config defaults."""
+        if self._process is None or not self._process.is_alive() or self._commands is None:
+            raise RuntimeError("retarget worker is not running")
+        if self._catalog_pending:
+            return
+        self._catalog_pending = True
+        self._commands.put(("catalog", None))
+
     def poll(self) -> list[WorkerMessage]:
         """Return all currently available messages without waiting for the child."""
         messages = self._terminal_messages
@@ -102,16 +127,18 @@ class RetargetWorker:
                     message = self._results.get_nowait()
                 except queue.Empty:
                     break
-                if isinstance(message, (RetargetResult, RetargetFailure)):
+                if isinstance(message, RetargetCatalog):
+                    self._catalog_pending = False
+                    messages.append(message)
+                elif isinstance(message, (RetargetResult, RetargetFailure)):
                     self._pending_requests.pop(message.request_id, None)
                     messages.append(message)
 
-        if (
-            self._process is not None
-            and not self._process.is_alive()
-            and self._pending_requests
-            and not self._failure_reported
-        ):
+        process_exited = self._process is not None and not self._process.is_alive()
+        if process_exited and self._catalog_pending:
+            messages.append(RetargetCatalog((), "Retarget worker exited during target discovery."))
+            self._catalog_pending = False
+        if process_exited and self._pending_requests:
             for request in self._pending_requests.values():
                 messages.append(
                     RetargetFailure(
@@ -121,7 +148,6 @@ class RetargetWorker:
                     )
                 )
             self._pending_requests.clear()
-            self._failure_reported = True
         return messages
 
     def stop(self, timeout_seconds: float = 2.0) -> None:
@@ -155,6 +181,7 @@ class RetargetWorker:
                 )
             )
         self._pending_requests.clear()
+        self._catalog_pending = False
         self._close_queue(self._commands)
         self._close_queue(self._results)
         self._commands = None

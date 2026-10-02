@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QSettings
 from PySide6.QtTest import QSignalSpy
 
+from robot_motion_studio.app.retarget_preferences import RetargetPreferences
 from robot_motion_studio.app.retarget_service import RetargetService
 from robot_motion_studio.core.editing import Clip, MotionEditState, SourceFrameRange
-from robot_motion_studio.core.retarget import RetargetFailure, RetargetRequest, RetargetResult
+from robot_motion_studio.core.retarget import (
+    RetargetCatalog,
+    RetargetFailure,
+    RetargetRequest,
+    RetargetResult,
+    RetargetTargetConfig,
+)
 from robot_motion_studio.core.timeline_sequence import TimelineSequence
 
 _APP = QCoreApplication.instance() or QCoreApplication([])
@@ -18,6 +25,7 @@ class FakeWorker:
         self.requests: list[RetargetRequest] = []
         self.messages: list[RetargetResult | RetargetFailure] = []
         self.stopped = False
+        self.catalog_requested = False
 
     def start(self) -> None:
         self.started = True
@@ -28,6 +36,9 @@ class FakeWorker:
     def poll(self) -> list[RetargetResult | RetargetFailure]:
         messages, self.messages = self.messages, []
         return messages
+
+    def load_catalog(self) -> None:
+        self.catalog_requested = True
 
     def stop(self, timeout_seconds: float = 2.0) -> None:
         self.stopped = True
@@ -65,10 +76,18 @@ def _service(
     *, available: bool = True, worker: FakeWorker | None = None
 ) -> tuple[RetargetService, FakeWorker]:
     created_worker = worker or FakeWorker()
+    settings = QSettings(
+        QSettings.Format.IniFormat,
+        QSettings.Scope.UserScope,
+        "RobotMotionStudioTests",
+        "RetargetService",
+    )
+    settings.clear()
     service = RetargetService(
         worker_factory=lambda: created_worker,
         dependency_available=lambda: available,
         target_names=("unitree_g1", "unitree_h1"),
+        preferences=RetargetPreferences(settings),
     )
     service.set_context("/data/walk.bvh", _state(), TimelineSequence(_state().clips), 3)
     return service, created_worker
@@ -214,3 +233,46 @@ def test_shutdown_stops_worker_and_clears_busy_state() -> None:
 
     assert worker.stopped
     assert not service.busy
+
+
+def test_catalog_populates_fork_targets_and_config_defaults() -> None:
+    service, worker = _service()
+    service.refresh_targets()
+    assert worker.catalog_requested
+
+    worker.messages.append(
+        RetargetCatalog(
+            (
+                RetargetTargetConfig(
+                    "unitree_g1",
+                    {"ik_iterations": 24, "ik_match_table": {"Hips": {"t_body": "pelvis"}}},
+                    {"human_scale_ratio": 1.0},
+                ),
+                RetargetTargetConfig(
+                    "unitree_h1", {"ik_iterations": 20}, {"human_scale_ratio": 0.9}
+                ),
+            )
+        )
+    )
+    service._poll_worker()
+
+    assert service.targetNames == ["unitree_g1", "unitree_h1"]
+    assert service.config["retargeter"]["ik_iterations"] == 24
+    assert service.config["scaler"]["human_scale_ratio"] == 1.0
+
+
+def test_live_fit_debounces_burst_of_config_changes() -> None:
+    from PySide6.QtTest import QTest
+
+    service, worker = _service()
+    service.set_live_fit(True)
+    service.set_config_value("retargeter.ik_iterations", 30)
+    service.set_config_value("retargeter.joint_limit_weight", 12.0)
+    service.set_config_value("scaler.human_scale_ratio", 0.95)
+
+    QTest.qWait(130)
+
+    assert len(worker.requests) == 1
+    assert worker.requests[0].operation == "fit_frame"
+    assert worker.requests[0].config["retargeter"]["ik_iterations"] == 30
+    assert worker.requests[0].config["scaler"]["human_scale_ratio"] == 0.95

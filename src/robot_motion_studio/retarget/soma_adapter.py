@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 from collections.abc import Callable
 from math import isclose
+from pathlib import Path
 
 import numpy as np
 
-from robot_motion_studio.core.retarget import RetargetRequest, RetargetResult
+from robot_motion_studio.core.retarget import (
+    RetargetCatalog,
+    RetargetRequest,
+    RetargetResult,
+    RetargetTargetConfig,
+)
 
 
 class SomaRetargetError(RuntimeError):
@@ -22,10 +30,18 @@ class SomaRetargetAdapter:
         load_bvh: Callable[[str], tuple[object, object]],
         pipeline_factory: Callable[..., object],
         robot_fk: Callable[..., tuple[object, ...]],
+        catalog_loader: Callable[[], RetargetCatalog] | None = None,
     ) -> None:
         self._load_bvh = load_bvh
         self._pipeline_factory = pipeline_factory
         self._robot_fk = robot_fk
+        self._catalog_loader = catalog_loader
+
+    def list_targets(self) -> RetargetCatalog:
+        """Return the fork registry's SOMA targets and their current defaults."""
+        if self._catalog_loader is None:
+            raise SomaRetargetError("robot target catalog is unavailable")
+        return self._catalog_loader()
 
     def run(self, request: RetargetRequest) -> RetargetResult:
         """Retarget exactly the requested source poses and convert them to FK data."""
@@ -109,6 +125,7 @@ class SomaRetargetAdapter:
                 SomaRetargetingPipeline,
             )
             from soma_retargeter.pipelines.utils import get_retargeter_config
+            from soma_retargeter.robotics import robot_registry
             from soma_retargeter.utils.newton_utils import get_name_from_label
         except ImportError as error:
             raise SomaRetargetError(
@@ -121,8 +138,45 @@ class SomaRetargetAdapter:
             config = None
             if overrides:
                 config = get_retargeter_config(source_type, target)
-                config.update(overrides)
+                retargeter_overrides = overrides.get("retargeter")
+                if isinstance(retargeter_overrides, dict):
+                    config.update(retargeter_overrides)
+                else:
+                    config.update(
+                        {
+                            key: value
+                            for key, value in overrides.items()
+                            if key != "scaler" and key != "_scaler_overrides"
+                        }
+                    )
+                scaler_overrides = overrides.get("scaler", overrides.get("_scaler_overrides", {}))
+                if isinstance(scaler_overrides, dict) and scaler_overrides:
+                    scaler_path = Path(robot_registry.get_robot_asset_root(target)) / str(
+                        config["human_robot_scaler_config"]
+                    )
+                    scaler_config = json.loads(scaler_path.read_text(encoding="utf-8"))
+                    scaler_config.update(scaler_overrides)
+                    with tempfile.TemporaryDirectory(prefix="rms-scaler-") as temporary_dir:
+                        temporary_config = Path(temporary_dir) / "scaler.json"
+                        temporary_config.write_text(json.dumps(scaler_config), encoding="utf-8")
+                        config["human_robot_scaler_config"] = str(temporary_config)
+                        return SomaRetargetingPipeline(skeleton, source_type, target, config)
             return SomaRetargetingPipeline(skeleton, source_type, target, config)
+
+        def catalog_loader() -> RetargetCatalog:
+            target_configs: list[RetargetTargetConfig] = []
+            for target in robot_registry.list_available_soma_targets():
+                retargeter_config = get_retargeter_config("soma", target)
+                scaler_path = Path(robot_registry.get_robot_asset_root(target)) / str(
+                    retargeter_config["human_robot_scaler_config"]
+                )
+                scaler_config = json.loads(scaler_path.read_text(encoding="utf-8"))
+                target_configs.append(
+                    RetargetTargetConfig(target, retargeter_config, scaler_config)
+                )
+            if not target_configs:
+                return RetargetCatalog((), "No configured SOMA robot targets were found.")
+            return RetargetCatalog(tuple(target_configs))
 
         def robot_fk(
             output_buffers: list[object], pipeline: object, source_buffer: object
@@ -173,7 +227,7 @@ class SomaRetargetAdapter:
                 np.stack(scaled_positions),
             )
 
-        return cls(load_bvh, pipeline_factory, robot_fk)
+        return cls(load_bvh, pipeline_factory, robot_fk, catalog_loader)
 
 
 __all__ = ["SomaRetargetAdapter", "SomaRetargetError"]

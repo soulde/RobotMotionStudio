@@ -295,6 +295,11 @@ ApplicationWindow {
                             text: "Reset View"
                             onClicked: appController.viewport.reset_camera()
                         }
+                        ToolButton {
+                            objectName: "openRetargetInspectorButton"
+                            text: "Retarget"
+                            onClicked: retargetDrawer.open()
+                        }
                         CheckBox {
                             text: "Follow Root"
                             checked: appController.viewport.followRoot
@@ -446,6 +451,23 @@ ApplicationWindow {
                     projectActions: projectTitleBar
                 }
             }
+        }
+    }
+
+    Drawer {
+        id: retargetDrawer
+        objectName: "retargetInspectorDrawer"
+        edge: Qt.RightEdge
+        width: Math.min(440, window.width * 0.42)
+        height: window.height - projectTitleBar.height
+        y: projectTitleBar.height
+        modal: false
+        focus: false
+        onOpened: appController.retargetService.refresh_targets()
+
+        RetargetInspector {
+            anchors.fill: parent
+            controller: appController
         }
     }
 

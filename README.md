@@ -1,6 +1,6 @@
 # Robot Motion Studio
 
-Robot Motion Studio is a native desktop browser, player, and non-destructive timeline editor for SOMA BVH motion datasets. The package version remains 0.1.0; project edits are saved separately from the source BVH files. Retargeting is not supported.
+Robot Motion Studio is a native desktop browser, player, and non-destructive timeline editor for SOMA BVH motion datasets. Project edits are saved separately from the source BVH files. Optional SOMA-to-robot retargeting is available through the `retarget` extra.
 
 ## Install and run
 
@@ -36,6 +36,18 @@ The parser follows the channel order declared for each joint and computes global
 The player also provides frame stepping, reverse playback, time and zero-based frame entry, and speeds from 0.1× to 4×. Time entry accepts seconds (`12.5`) or minutes and seconds (`00:12.500`). Invalid input leaves the current position unchanged.
 
 In the viewport, left-drag orbits, right-drag pans, and the wheel zooms. Follow Root keeps the root joint centered. The timeline seeks on click or drag, pans with Shift+drag or the middle mouse button, and zooms with the wheel or the −/+ buttons. **Fit Timeline** shows the whole sequence; **Fit Clip** frames the selected Clip without changing its position in that sequence.
+
+## SOMA retargeting (optional)
+
+The base application runs on Python 3.11+. The Newton-backed retarget extra requires Python 3.12 or newer and is installed separately:
+
+```bash
+uv sync --extra dev --extra retarget
+```
+
+Open **Retarget** beside the viewport to discover configured SOMA robot targets from the pinned `soma-retargeter` fork (`cv0.1.0`). The fork's built-in targets include `unitree_g1`, `unitree_h2`, `booster_t1`, `agibot-a3t3`, and `agibot_x2ultra`; installed target plugins may add more. Default solver and scaler configs are read from the selected target's assets in the installed fork. RMS stores only supported user overrides and target selection in user-local Qt settings, not in `.rmsproj` files.
+
+Use **Fit Current Frame** for a one-pose preview or **Retarget Clip** for the selected timeline Clip. Live Fit reruns the current pose after config changes with a 75 ms debounce. The viewport can show `source`, `scaled`, `robot`, `overlay`, or `side_by_side` layers. Retargeting runs in a separate spawned process so Newton work does not block the UI. Source BVH data remains read-only; retargeting does not rewrite or export over source files.
 
 ## Projects and timeline editing
 

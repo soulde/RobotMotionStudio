@@ -228,126 +228,23 @@ Zoom 最终应能覆盖：
 
 ## v0.1.1 — SOMA Retarget Backend & Live Preview
 
-### 版本目标
+### 已实现
 
-接入用户 fork 的 `soma-retargeter`，使用 Newton 后端，将应用升级为 Retarget Studio。
+- 可选 `retarget` extra 固定使用用户 fork `soma-retargeter@cv0.1.0`；基础应用仍兼容 Python 3.11，retarget extra 要求 Python 3.12+。
+- Newton、Warp 与 fork 仅在 spawned worker 中加载；Qt 主进程通过异步消息提交拟合请求并丢弃过期结果。
+- Fit Current Frame 与 Retarget Clip 直接处理源 BVH 帧，保留帧率与时间轴映射，不修改源数据。
+- 右侧 Inspector 从 fork 的机器人 registry 加载目标和默认配置；首批内置目标为 `unitree_g1`、`unitree_h2`、`booster_t1`、`agibot-a3t3`、`agibot_x2ultra`，插件可扩展。
+- 用户目标选择与支持的配置覆盖保存在用户级 Qt 设置中，不写入 `.rmsproj`。
+- 视口提供 Source、Scaled Skeleton、Robot、Overlay 和 Side-by-side 显示模式；Live Fit 对配置修改使用 75 ms debounce。
+- 缺少可选依赖时显示安装提示并禁用拟合动作；主应用仍可启动和播放。
 
-### 依赖策略
-
-优先：
+安装可选后端：
 
 ```bash
-pip install -e /path/to/user/soma-retargeter-fork
+uv sync --extra dev --extra retarget
 ```
 
-Robot Motion Studio 中直接：
-
-```python
-import soma_retargeter
-```
-
-不要复制 SOMA 源码进入本仓库。
-
-### Retarget API
-
-定义抽象接口：
-
-```python
-class RetargetEngine:
-    def load_robot(self, ...): ...
-    def load_config(self, ...): ...
-    def set_source_motion(self, ...): ...
-    def fit_frame(self, frame: int): ...
-    def retarget_range(self, start: int, end: int): ...
-    def retarget_motion(self): ...
-```
-
-实现：
-
-```python
-class SomaRetargetEngine(RetargetEngine):
-    ...
-```
-
-### Viewer
-
-同步显示：
-
-- Scaled Skeleton
-- Robot
-
-支持：
-
-- Source Only
-- Scaled Skeleton Only
-- Robot Only
-- Overlay
-- Side-by-side
-
-默认推荐：
-
-```text
-Scaled Skeleton + Robot
-```
-
-### Retarget Inspector
-
-右侧侧栏展示并可编辑：
-
-- Robot
-- Scaler parameters
-- Solver parameters
-- Joint Limit Weight
-- Smooth Weight
-- Match Targets
-- Position Weight
-- Rotation Weight
-
-配置逻辑尽量直接映射用户 fork 中 SOMA config，不要在 GUI 内再造一份不同的数据模型。
-
-### 单帧 Fit
-
-加入按钮：
-
-```text
-Fit Current Frame
-```
-
-流程：
-
-```text
-Current frame
-    ↓
-Scaled Skeleton Targets
-    ↓
-Newton IK
-    ↓
-Robot Pose
-    ↓
-Viewport Update
-```
-
-### Live Fit
-
-可选开关：
-
-```text
-Live Fit
-```
-
-配置值改变后 debounce 50–100 ms，只 Fit 当前帧。
-
-GUI 不能因 Fit 阻塞。
-
-### Full Clip Retarget
-
-提供：
-
-```text
-Retarget Clip
-```
-
-完成后可以同步播放 Scaled Skeleton + Robot。
+Fork 的 robot/scaler 默认配置保留在其已安装资产中。当前结果仅用于同步预览；批量导出、结果缓存和额外 retarget 后处理仍属于后续工作。
 
 ---
 

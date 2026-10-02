@@ -17,9 +17,15 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
 ]
+retarget = [
+    "soma-retargeter @ git+https://github.com/soulde/soma-retargeter.git@cv0.1.0 ; python_version >= '3.12'",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/robot_motion_studio"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

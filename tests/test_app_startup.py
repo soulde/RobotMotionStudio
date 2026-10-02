@@ -14,7 +14,10 @@ def test_application_engine_loads_main_window() -> None:
         "from robot_motion_studio.app.bootstrap import create_engine; "
         "app = QApplication([]); controller = AppController(); engine = create_engine(controller); "
         "app.processEvents(); "
-        "print(engine.rootObjects()[0].property('title'))"
+        "print(engine.rootObjects()[0].property('title')); "
+        "import sys; "
+        "print(any(name == 'soma_retargeter' or name.startswith(('newton', 'warp')) "
+        "for name in sys.modules))"
     )
     result = subprocess.run(
         [sys.executable, "-c", script],
@@ -26,4 +29,5 @@ def test_application_engine_loads_main_window() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert "Robot Motion Studio" in result.stdout
+    assert "False" in result.stdout
     assert result.stderr.strip() == "", result.stderr

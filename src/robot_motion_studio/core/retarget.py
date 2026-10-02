@@ -1,0 +1,135 @@
+"""Dependency-free request and result models for optional motion retargeting."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import isfinite
+from typing import Literal
+
+import numpy as np
+
+
+def _frame_indices(values: tuple[int, ...], name: str) -> tuple[int, ...]:
+    result = tuple(values)
+    if not result:
+        raise ValueError(f"{name} must not be empty")
+    if any(isinstance(frame, bool) or not isinstance(frame, int) or frame < 0 for frame in result):
+        raise ValueError(f"{name} must contain non-negative integers")
+    return result
+
+
+@dataclass(frozen=True, slots=True)
+class RetargetRequest:
+    """Immutable description of one current-frame fit or Clip retarget request."""
+
+    request_id: int
+    config_revision: int
+    motion_path: str
+    clip_id: str
+    source_frame_indices: tuple[int, ...]
+    timeline_frame_indices: tuple[int, ...]
+    sample_rate: float
+    target: str
+    config: dict[str, object]
+    operation: Literal["fit_frame", "retarget_clip"]
+
+    def __post_init__(self) -> None:
+        if self.request_id <= 0 or self.config_revision < 0:
+            raise ValueError("request_id must be positive and config_revision non-negative")
+        if not self.motion_path.strip() or not self.clip_id.strip():
+            raise ValueError("motion_path and clip_id must not be empty")
+        if not self.target.strip():
+            raise ValueError("target must not be empty")
+        if not isfinite(self.sample_rate) or self.sample_rate <= 0.0:
+            raise ValueError("sample_rate must be finite and positive")
+        if self.operation not in ("fit_frame", "retarget_clip"):
+            raise ValueError("operation must be fit_frame or retarget_clip")
+        source_frames = _frame_indices(self.source_frame_indices, "source_frame_indices")
+        timeline_frames = _frame_indices(self.timeline_frame_indices, "timeline_frame_indices")
+        if len(source_frames) != len(timeline_frames):
+            raise ValueError("source and timeline frame indices must be aligned")
+        object.__setattr__(self, "source_frame_indices", source_frames)
+        object.__setattr__(self, "timeline_frame_indices", timeline_frames)
+        object.__setattr__(self, "config", dict(self.config))
+
+
+@dataclass(frozen=True, slots=True)
+class RetargetResult:
+    """RMS-owned numeric robot animation and hierarchy returned by a worker."""
+
+    request_id: int
+    config_revision: int
+    motion_path: str
+    clip_id: str
+    source_frame_indices: tuple[int, ...]
+    timeline_frame_indices: tuple[int, ...]
+    joint_names: tuple[str, ...]
+    parent_indices: tuple[int, ...]
+    joint_values: np.ndarray
+    joint_positions: np.ndarray
+    sample_rate: float
+
+    def __post_init__(self) -> None:
+        if self.request_id <= 0 or self.config_revision < 0:
+            raise ValueError("request_id must be positive and config_revision non-negative")
+        if not self.motion_path.strip() or not self.clip_id.strip():
+            raise ValueError("motion_path and clip_id must not be empty")
+        if not isfinite(self.sample_rate) or self.sample_rate <= 0.0:
+            raise ValueError("sample_rate must be finite and positive")
+
+        source_frames = _frame_indices(self.source_frame_indices, "source_frame_indices")
+        timeline_frames = _frame_indices(self.timeline_frame_indices, "timeline_frame_indices")
+        if len(source_frames) != len(timeline_frames):
+            raise ValueError("source and timeline frame indices must be aligned")
+        joint_names = tuple(self.joint_names)
+        parent_indices = tuple(self.parent_indices)
+        joint_count = len(joint_names)
+        if joint_count == 0 or any(not name for name in joint_names):
+            raise ValueError("joint_names must contain named joints")
+        if len(set(joint_names)) != joint_count:
+            raise ValueError("joint_names must be unique")
+        if len(parent_indices) != joint_count:
+            raise ValueError("parent_indices must match joint_names")
+        if parent_indices[0] != -1 or any(
+            parent < 0 or parent >= index for index, parent in enumerate(parent_indices[1:], 1)
+        ):
+            raise ValueError("parents must be parent-first with root parent -1")
+
+        joint_values = np.array(self.joint_values, dtype=np.float64, copy=True)
+        joint_positions = np.array(self.joint_positions, dtype=np.float64, copy=True)
+        frame_count = len(source_frames)
+        if joint_values.ndim != 3 or joint_values.shape[:2] != (frame_count, joint_count):
+            raise ValueError("joint_values must have shape [frames, joints, channels]")
+        if joint_values.shape[2] == 0:
+            raise ValueError("joint_values must contain at least one channel")
+        if joint_positions.shape != (frame_count, joint_count, 3):
+            raise ValueError("joint_positions must have shape [frames, joints, 3]")
+        if not np.isfinite(joint_values).all() or not np.isfinite(joint_positions).all():
+            raise ValueError("joint arrays must contain only finite values")
+        joint_values.setflags(write=False)
+        joint_positions.setflags(write=False)
+
+        object.__setattr__(self, "source_frame_indices", source_frames)
+        object.__setattr__(self, "timeline_frame_indices", timeline_frames)
+        object.__setattr__(self, "joint_names", joint_names)
+        object.__setattr__(self, "parent_indices", parent_indices)
+        object.__setattr__(self, "joint_values", joint_values)
+        object.__setattr__(self, "joint_positions", joint_positions)
+
+
+@dataclass(frozen=True, slots=True)
+class RetargetFailure:
+    """Safe-to-display worker failure without internal traceback details."""
+
+    request_id: int
+    config_revision: int
+    message: str
+
+    def __post_init__(self) -> None:
+        if self.request_id <= 0 or self.config_revision < 0:
+            raise ValueError("request_id must be positive and config_revision non-negative")
+        if not self.message.strip():
+            raise ValueError("message must not be empty")
+
+
+__all__ = ["RetargetFailure", "RetargetRequest", "RetargetResult"]

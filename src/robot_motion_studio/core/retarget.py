@@ -68,6 +68,9 @@ class RetargetResult:
     joint_values: np.ndarray
     joint_positions: np.ndarray
     sample_rate: float
+    scaled_joint_names: tuple[str, ...] | None = None
+    scaled_parent_indices: tuple[int, ...] | None = None
+    scaled_joint_positions: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.request_id <= 0 or self.config_revision < 0:
@@ -90,6 +93,10 @@ class RetargetResult:
             raise ValueError("joint_names must be unique")
         if len(parent_indices) != joint_count:
             raise ValueError("parent_indices must match joint_names")
+        if any(
+            isinstance(parent, bool) or not isinstance(parent, int) for parent in parent_indices
+        ):
+            raise ValueError("parent indices must be integers")
         if parent_indices[0] != -1 or any(
             parent < 0 or parent >= index for index, parent in enumerate(parent_indices[1:], 1)
         ):
@@ -109,12 +116,50 @@ class RetargetResult:
         joint_values.setflags(write=False)
         joint_positions.setflags(write=False)
 
+        scaled_fields = (
+            self.scaled_joint_names,
+            self.scaled_parent_indices,
+            self.scaled_joint_positions,
+        )
+        scaled_names: tuple[str, ...] | None = None
+        scaled_parents: tuple[int, ...] | None = None
+        scaled_positions: np.ndarray | None = None
+        if any(value is not None for value in scaled_fields):
+            if any(value is None for value in scaled_fields):
+                raise ValueError("scaled skeleton fields must be provided together")
+            scaled_names = tuple(self.scaled_joint_names or ())
+            scaled_parents = tuple(self.scaled_parent_indices or ())
+            scaled_count = len(scaled_names)
+            if scaled_count == 0 or any(not name for name in scaled_names):
+                raise ValueError("scaled_joint_names must contain named joints")
+            if len(set(scaled_names)) != scaled_count or len(scaled_parents) != scaled_count:
+                raise ValueError("scaled joint hierarchy dimensions do not match")
+            if any(
+                isinstance(parent, bool) or not isinstance(parent, int) for parent in scaled_parents
+            ):
+                raise ValueError("scaled parent indices must be integers")
+            if scaled_parents[0] != -1 or any(
+                parent < 0 or parent >= index for index, parent in enumerate(scaled_parents[1:], 1)
+            ):
+                raise ValueError("scaled parents must be parent-first with root parent -1")
+            scaled_positions = np.array(self.scaled_joint_positions, dtype=np.float64, copy=True)
+            if scaled_positions.shape != (frame_count, scaled_count, 3):
+                raise ValueError(
+                    "scaled_joint_positions must have shape [frames, scaled_joints, 3]"
+                )
+            if not np.isfinite(scaled_positions).all():
+                raise ValueError("scaled_joint_positions must contain only finite values")
+            scaled_positions.setflags(write=False)
+
         object.__setattr__(self, "source_frame_indices", source_frames)
         object.__setattr__(self, "timeline_frame_indices", timeline_frames)
         object.__setattr__(self, "joint_names", joint_names)
         object.__setattr__(self, "parent_indices", parent_indices)
         object.__setattr__(self, "joint_values", joint_values)
         object.__setattr__(self, "joint_positions", joint_positions)
+        object.__setattr__(self, "scaled_joint_names", scaled_names)
+        object.__setattr__(self, "scaled_parent_indices", scaled_parents)
+        object.__setattr__(self, "scaled_joint_positions", scaled_positions)
 
 
 @dataclass(frozen=True, slots=True)

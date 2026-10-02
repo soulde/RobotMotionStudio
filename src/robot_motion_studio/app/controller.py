@@ -102,6 +102,9 @@ class AppController(QObject):
         self._retarget_service = RetargetService(self)
         self._retarget_service.stateChanged.connect(self.retargetStateChanged)
         self._retarget_service.resultChanged.connect(self.retargetResultChanged)
+        self._retarget_service.resultChanged.connect(
+            lambda: self._viewport.set_retarget_result(self._retarget_service.currentResult)
+        )
         self._retarget_service.errorChanged.connect(self.retargetErrorChanged)
         self._status_message = "Choose a folder containing SOMA BVH files."
         self._scan_revision = 0
@@ -1126,6 +1129,7 @@ class AppController(QObject):
             )
             self._display_source_frame = location.source_frame if location else 0
             self._viewport.set_frame(self._display_source_frame)
+            self._viewport.set_timeline_frame(self._playback_snapshot.current_frame)
         else:
             self._playback_snapshot = None
         self._refresh_retarget_context()

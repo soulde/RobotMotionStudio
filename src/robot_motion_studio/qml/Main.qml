@@ -303,6 +303,7 @@ ApplicationWindow {
                     }
 
                     SkeletonViewport {
+                        objectName: "skeletonViewport"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         viewportModel: appController.viewport

@@ -80,13 +80,17 @@ def _fakes():
     def pipeline_factory(*args):
         return Pipeline(*args)
 
-    def robot_fk(outputs, pipeline):
+    def robot_fk(outputs, pipeline, source_buffer):
         calls["fk_output_count"] = len(outputs)
+        calls["fk_input_frames"] = source_buffer.num_frames
         return (
             ("root", "hip"),
             (-1, 0),
             np.ones((outputs[0].num_frames, 2, 7)),
             np.ones((outputs[0].num_frames, 2, 3)),
+            ("root", "foot"),
+            (-1, 0),
+            np.full((outputs[0].num_frames, 2, 3), 2.0),
         )
 
     return calls, load_bvh, pipeline_factory, robot_fk
@@ -113,6 +117,8 @@ def test_adapter_preserves_selected_clip_frame_order_and_returns_fk_hierarchy() 
     assert result.joint_names == ("root", "hip")
     assert result.parent_indices == (-1, 0)
     assert result.joint_positions.shape == (3, 2, 3)
+    assert result.scaled_joint_names == ("root", "foot")
+    assert result.scaled_joint_positions.shape == (3, 2, 3)
 
 
 def test_fit_current_frame_passes_a_single_original_pose() -> None:

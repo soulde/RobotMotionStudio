@@ -91,3 +91,28 @@ def test_result_owns_read_only_copies_of_numeric_arrays() -> None:
 
     assert result.joint_positions[0, 0, 0] == 0.0
     assert not result.joint_positions.flags.writeable
+
+
+def test_result_preserves_optional_scaled_skeleton_layer() -> None:
+    positions = np.ones((2, 2, 3))
+    result = _result(
+        scaled_joint_names=("root", "hand"),
+        scaled_parent_indices=(-1, 0),
+        scaled_joint_positions=positions,
+    )
+    positions[0, 0, 0] = 5.0
+
+    assert result.scaled_joint_names == ("root", "hand")
+    assert result.scaled_joint_positions[0, 0, 0] == 1.0
+    assert not result.scaled_joint_positions.flags.writeable
+
+
+def test_result_rejects_partial_or_misaligned_scaled_skeleton_layer() -> None:
+    with pytest.raises(ValueError, match="provided together"):
+        _result(scaled_joint_names=("root", "hand"))
+    with pytest.raises(ValueError, match="scaled_joint_positions"):
+        _result(
+            scaled_joint_names=("root", "hand"),
+            scaled_parent_indices=(-1, 0),
+            scaled_joint_positions=np.zeros((1, 2, 3)),
+        )

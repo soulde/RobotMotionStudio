@@ -21,7 +21,7 @@ class SomaRetargetAdapter:
         self,
         load_bvh: Callable[[str], tuple[object, object]],
         pipeline_factory: Callable[..., object],
-        robot_fk: Callable[..., tuple[tuple[str, ...], tuple[int, ...], np.ndarray, np.ndarray]],
+        robot_fk: Callable[..., tuple[object, ...]],
     ) -> None:
         self._load_bvh = load_bvh
         self._pipeline_factory = pipeline_factory
@@ -64,7 +64,18 @@ class SomaRetargetAdapter:
             if not isclose(float(output.sample_rate), request.sample_rate, rel_tol=1e-6):
                 raise SomaRetargetError("SOMA pipeline changed the source sample rate")
 
-            names, parents, joint_values, joint_positions = self._robot_fk(output_buffers, pipeline)
+            fk_data = self._robot_fk(output_buffers, pipeline, selected_buffer)
+            if len(fk_data) != 7:
+                raise SomaRetargetError("robot FK conversion did not return both skeleton layers")
+            (
+                names,
+                parents,
+                joint_values,
+                joint_positions,
+                scaled_names,
+                scaled_parents,
+                scaled_positions,
+            ) = fk_data
             return RetargetResult(
                 request_id=request.request_id,
                 config_revision=request.config_revision,
@@ -77,6 +88,9 @@ class SomaRetargetAdapter:
                 joint_values=joint_values,
                 joint_positions=joint_positions,
                 sample_rate=float(output.sample_rate),
+                scaled_joint_names=tuple(scaled_names),
+                scaled_parent_indices=tuple(scaled_parents),
+                scaled_joint_positions=scaled_positions,
             )
         except SomaRetargetError:
             raise
@@ -111,8 +125,10 @@ class SomaRetargetAdapter:
             return SomaRetargetingPipeline(skeleton, source_type, target, config)
 
         def robot_fk(
-            output_buffers: list[object], pipeline: object
-        ) -> tuple[tuple[str, ...], tuple[int, ...], np.ndarray, np.ndarray]:
+            output_buffers: list[object], pipeline: object, source_buffer: object
+        ) -> tuple[object, ...]:
+            from soma_retargeter.animation.skeleton import SkeletonInstance
+
             builder = newton.ModelBuilder()
             builder.add_world(pipeline.robot_builder, xform=wp.transform_identity())
             model = builder.finalize()
@@ -121,17 +137,40 @@ class SomaRetargetAdapter:
             parent_indices = tuple(int(parent) for parent in builder.body_parent)
             body_values: list[np.ndarray] = []
             body_positions: list[np.ndarray] = []
+            scaler = pipeline.human_robot_scaler
+            scaled_names: tuple[str, ...] | None = None
+            scaled_parents: tuple[int, ...] | None = None
+            scaled_positions: list[np.ndarray] = []
             for frame in output_buffers[0].data:
                 wp.copy(model.joint_q, wp.array(frame, dtype=wp.float32))
                 newton.eval_fk(model, model.joint_q, model.joint_qd, state)
                 body_transforms = np.array(state.body_q.numpy(), dtype=np.float64, copy=True)
                 body_values.append(body_transforms)
                 body_positions.append(body_transforms[:, :3])
+            for local_pose in source_buffer.local_transforms:
+                instance = SkeletonInstance(
+                    source_buffer.skeleton,
+                    wp.vec3(0.0, 0.0, 0.0),
+                    wp.transform_identity(),
+                )
+                instance.set_local_transforms(local_pose)
+                scaled_skeleton = scaler.create_scaled_skeleton(instance)
+                scaled_names = tuple(scaled_skeleton.joint_names)
+                scaled_parents = tuple(int(parent) for parent in scaled_skeleton.parent_indices)
+                global_transforms = scaled_skeleton.compute_global_transforms(
+                    scaled_skeleton.reference_local_transforms
+                )
+                scaled_positions.append(
+                    np.asarray([tuple(transform.p) for transform in global_transforms])
+                )
             return (
                 joint_names,
                 parent_indices,
                 np.stack(body_values),
                 np.stack(body_positions),
+                scaled_names or (),
+                scaled_parents or (),
+                np.stack(scaled_positions),
             )
 
         return cls(load_bvh, pipeline_factory, robot_fk)

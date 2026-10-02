@@ -8,31 +8,44 @@ Item {
     property bool showSkeleton: true
     property bool showJointNames: false
     property bool showAxes: true
+    property var visibleLayers: viewportModel ? viewportModel.visibleLayers : ["source"]
+    property bool sideBySide: viewportModel && viewportModel.viewMode === "side_by_side" && visibleLayers.length > 1
+    property real overlaySceneSpan: viewportModel && viewportModel.robotLayer
+                                   ? Math.max(viewportModel.sceneSpan, viewportModel.robotLayer.sceneSpan)
+                                   : (viewportModel ? viewportModel.sceneSpan : 1)
+    property real cameraYaw: -0.65
+    property real cameraPitch: 0.32
+    property real cameraZoom: 1.0
+    property real cameraPanX: 0
+    property real cameraPanY: 0
 
-    onShowGroundChanged: canvas.requestPaint()
-    onShowSkeletonChanged: canvas.requestPaint()
-    onShowJointNamesChanged: canvas.requestPaint()
-    onShowAxesChanged: canvas.requestPaint()
+    onShowGroundChanged: requestAllPaint()
+    onShowSkeletonChanged: requestAllPaint()
+    onShowJointNamesChanged: requestAllPaint()
+    onShowAxesChanged: requestAllPaint()
 
     function resetCamera() {
-        canvas.yaw = -0.65
-        canvas.pitch = 0.32
-        canvas.zoomFactor = 1.0
-        canvas.panX = 0
-        canvas.panY = 0
-        canvas.requestPaint()
+        cameraYaw = -0.65
+        cameraPitch = 0.32
+        cameraZoom = 1.0
+        cameraPanX = 0
+        cameraPanY = 0
+        requestAllPaint()
     }
 
-    Canvas {
+    function requestAllPaint() {
+        if (sourceCanvas.item) sourceCanvas.item.requestPaint()
+        if (scaledCanvas.item) scaledCanvas.item.requestPaint()
+        if (robotCanvas.item) robotCanvas.item.requestPaint()
+    }
+
+    Component {
+        id: skeletonCanvasComponent
+        Canvas {
         id: canvas
-        objectName: "skeletonCanvas"
         anchors.fill: parent
         antialiasing: true
-        property real yaw: -0.65
-        property real pitch: 0.32
-        property real zoomFactor: 1.0
-        property real panX: 0
-        property real panY: 0
+        property var viewportModel
         property real cameraFill: 0.82
         property real axisCellCount: 1
         property real rootJointRadius: 2.8
@@ -52,14 +65,14 @@ Item {
             var x = point[0] - center[0]
             var y = point[1] - center[1]
             var z = point[2] - center[2]
-            var cy = Math.cos(yaw)
-            var sy = Math.sin(yaw)
-            var cp = Math.cos(pitch)
-            var sp = Math.sin(pitch)
+            var cy = Math.cos(root.cameraYaw)
+            var sy = Math.sin(root.cameraYaw)
+            var cp = Math.cos(root.cameraPitch)
+            var sp = Math.sin(root.cameraPitch)
             var right = x * cy + z * sy
             var depth = -x * sy + z * cy
             var up = y * cp - depth * sp
-            return [width / 2 + panX + right * scale, height / 2 + panY - up * scale]
+            return [width / 2 + root.cameraPanX + right * scale, height / 2 + root.cameraPanY - up * scale]
         }
 
         onPaint: {
@@ -76,8 +89,10 @@ Item {
             if (viewportModel && viewportModel.followRoot && points.length > 0)
                 center = points[0]
 
-            var span = viewportModel ? viewportModel.sceneSpan : 1
-            var scale = Math.min(width, height) * cameraFill / span * zoomFactor
+            var span = viewportModel
+                       ? (root.viewportModel.viewMode === "overlay" ? root.overlaySceneSpan : viewportModel.sceneSpan)
+                       : 1
+            var scale = Math.min(width, height) * cameraFill / span * root.cameraZoom
             var gridStep = Math.max(span / 8, 0.1)
 
             if (root.showGround) {
@@ -170,10 +185,9 @@ Item {
         }
 
         Connections {
-            target: root.viewportModel
+            target: canvas.viewportModel
+            ignoreUnknownSignals: true
             function onFrameChanged() { canvas.requestPaint() }
-            function onCameraReset() { root.resetCamera() }
-            function onFollowRootChanged() { canvas.requestPaint() }
         }
 
         MouseArea {
@@ -193,20 +207,76 @@ Item {
                 lastX = mouse.x
                 lastY = mouse.y
                 if (mouse.buttons & Qt.RightButton) {
-                    canvas.panX += dx
-                    canvas.panY += dy
+                    root.cameraPanX += dx
+                    root.cameraPanY += dy
                 } else {
-                    canvas.yaw += dx * 0.009
-                    canvas.pitch = Math.max(-1.25, Math.min(1.25, canvas.pitch + dy * 0.008))
+                    root.cameraYaw += dx * 0.009
+                    root.cameraPitch = Math.max(-1.25, Math.min(1.25, root.cameraPitch + dy * 0.008))
                 }
-                canvas.requestPaint()
+                root.requestAllPaint()
             }
             onWheel: function(wheel) {
-                canvas.zoomFactor = Math.max(0.15, Math.min(8.0,
-                    canvas.zoomFactor * (wheel.angleDelta.y > 0 ? 1.12 : 0.89)))
-                canvas.requestPaint()
+                root.cameraZoom = Math.max(0.15, Math.min(8.0,
+                    root.cameraZoom * (wheel.angleDelta.y > 0 ? 1.12 : 0.89)))
+                root.requestAllPaint()
             }
         }
+    }
+    }
+
+    Loader {
+        id: sourceCanvas
+        objectName: "sourceSkeletonCanvasLoader"
+        property var layerModel: root.viewportModel
+        active: root.visibleLayers.indexOf("source") >= 0
+        x: 0
+        y: 0
+        width: root.sideBySide ? root.width / 2 : root.width
+        height: root.height
+        sourceComponent: skeletonCanvasComponent
+        onLoaded: {
+            item.viewportModel = layerModel
+            item.objectName = "skeletonCanvas"
+        }
+        onLayerModelChanged: if (item) item.viewportModel = layerModel
+    }
+
+    Connections {
+        target: root.viewportModel
+        function onCameraReset() { root.resetCamera() }
+        function onFollowRootChanged() { root.requestAllPaint() }
+    }
+    Loader {
+        id: scaledCanvas
+        objectName: "scaledSkeletonCanvasLoader"
+        property var layerModel: root.viewportModel ? root.viewportModel.scaledLayer : null
+        active: root.visibleLayers.indexOf("scaled") >= 0
+        x: 0
+        y: 0
+        width: root.width
+        height: root.height
+        sourceComponent: skeletonCanvasComponent
+        onLoaded: {
+            item.viewportModel = layerModel
+            item.objectName = "scaledSkeletonCanvas"
+        }
+        onLayerModelChanged: if (item) item.viewportModel = layerModel
+    }
+    Loader {
+        id: robotCanvas
+        objectName: "robotSkeletonCanvasLoader"
+        property var layerModel: root.viewportModel ? root.viewportModel.robotLayer : null
+        active: root.visibleLayers.indexOf("robot") >= 0
+        x: root.sideBySide ? root.width / 2 : 0
+        y: 0
+        width: root.sideBySide ? root.width / 2 : root.width
+        height: root.height
+        sourceComponent: skeletonCanvasComponent
+        onLoaded: {
+            item.viewportModel = layerModel
+            item.objectName = "robotSkeletonCanvas"
+        }
+        onLayerModelChanged: if (item) item.viewportModel = layerModel
     }
 
     CheckBox {

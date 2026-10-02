@@ -26,6 +26,7 @@ class FakeWorker:
         self.messages: list[RetargetResult | RetargetFailure] = []
         self.stopped = False
         self.catalog_requested = False
+        self.poll_error: Exception | None = None
 
     def start(self) -> None:
         self.started = True
@@ -34,6 +35,8 @@ class FakeWorker:
         self.requests.append(request)
 
     def poll(self) -> list[RetargetResult | RetargetFailure]:
+        if self.poll_error is not None:
+            raise self.poll_error
         messages, self.messages = self.messages, []
         return messages
 
@@ -259,6 +262,18 @@ def test_catalog_populates_fork_targets_and_config_defaults() -> None:
     assert service.targetNames == ["unitree_g1", "unitree_h1"]
     assert service.config["retargeter"]["ik_iterations"] == 24
     assert service.config["scaler"]["human_scale_ratio"] == 1.0
+
+
+def test_worker_poll_error_clears_catalog_loading_state() -> None:
+    service, worker = _service()
+    service.refresh_targets()
+    assert service.catalogLoading
+    worker.poll_error = RuntimeError("queue disconnected")
+
+    service._poll_worker()
+
+    assert not service.catalogLoading
+    assert service.status == "failed"
 
 
 def test_live_fit_debounces_burst_of_config_changes() -> None:

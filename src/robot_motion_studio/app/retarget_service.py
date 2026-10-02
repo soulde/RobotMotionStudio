@@ -343,6 +343,7 @@ class RetargetService(QObject):
             self._timer.stop()
             self._worker = None
             self._worker_started = False
+            self._catalog_loading = False
             self._active_request_id = None
             self._active_operation = ""
             self._busy = False

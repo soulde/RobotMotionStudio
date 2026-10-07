@@ -32,6 +32,3 @@ def test_viewport_controller_maps_clamped_frame_to_skeleton_data() -> None:
     assert viewport.jointParents == [-1, 0]
     assert viewport.jointPositions == [[2.0, 0.0, 0.0], [2.0, 3.0, 0.0]]
     assert viewport.sceneSpan == scene_span == 3.0
-    assert viewport.viewMode == "source"
-    assert viewport.visibleLayers == ["source"]
-    assert viewport.robotLayer.jointPositions == []

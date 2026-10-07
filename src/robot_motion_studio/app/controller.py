@@ -45,6 +45,7 @@ from robot_motion_studio.dataset.adapters.soma_bvh import export_bvh_clip, parse
 from robot_motion_studio.dataset.scanner import filter_motions, scan_dataset
 from robot_motion_studio.timeline import TimelineViewModel
 from robot_motion_studio.viewport.controller import ViewportController
+from robot_motion_studio.viewport.retarget_controller import RetargetViewportController
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +81,7 @@ class AppController(QObject):
         self._active_edit_state: MotionEditState | None = None
         self._sequence: TimelineSequence | None = None
         self._display_source_frame = 0
+        self._retarget_workspace_active = False
         self._active_edit_is_stale = False
         self._active_motion_key = ""
         self._edit_history: dict[str, EditCommandStack[MotionEditState]] = {}
@@ -97,14 +99,15 @@ class AppController(QObject):
         self._motion: SkeletonMotion | None = None
         self._clock: PlaybackClock | None = None
         self._playback_snapshot: PlaybackState | None = None
+        self._playback_speed = 1.0
         self._viewport = ViewportController(self)
+        self._retarget_viewport = RetargetViewportController(self)
         self._timeline_view = TimelineViewModel(self)
         self._retarget_service = RetargetService(self)
         self._retarget_service.stateChanged.connect(self.retargetStateChanged)
         self._retarget_service.resultChanged.connect(self.retargetResultChanged)
-        self._retarget_service.resultChanged.connect(
-            lambda: self._viewport.set_retarget_result(self._retarget_service.currentResult)
-        )
+        self._retarget_service.stateChanged.connect(self._refresh_retarget_viewport)
+        self._retarget_service.resultChanged.connect(self._refresh_retarget_viewport)
         self._retarget_service.errorChanged.connect(self.retargetErrorChanged)
         self._status_message = "Choose a folder containing SOMA BVH files."
         self._scan_revision = 0
@@ -133,6 +136,12 @@ class AppController(QObject):
     )
     projectDirty = Property(
         bool, lambda self: bool(self._project and self._project.dirty), notify=projectChanged
+    )
+    robotPackagePaths = Property(
+        "QVariantList",
+        lambda self: [str(path) for path in self._project.robot_package_paths]
+        if self._project else [],
+        notify=projectChanged,
     )
     canUndo = Property(bool, lambda self: self._history().can_undo, notify=editStateChanged)
     canRedo = Property(bool, lambda self: self._history().can_redo, notify=editStateChanged)
@@ -201,6 +210,9 @@ class AppController(QObject):
         "QVariantMap", lambda self: self._state_map(), notify=playbackStateChanged
     )
     viewport = Property(QObject, lambda self: self._viewport, constant=True)
+    retargetViewport = Property(
+        QObject, lambda self: self._retarget_viewport, constant=True
+    )
     timelineView = Property(QObject, lambda self: self._timeline_view, constant=True)
     retargetService = Property(QObject, lambda self: self._retarget_service, constant=True)
     retargetAvailable = Property(
@@ -214,6 +226,9 @@ class AppController(QObject):
     )
     retargetError = Property(
         str, lambda self: self._retarget_service.error, notify=retargetErrorChanged
+    )
+    retargetWorkspaceActive = Property(
+        bool, lambda self: self._retarget_workspace_active, notify=retargetStateChanged
     )
     retargetTargetNames = Property(
         "QVariantList", lambda self: self._retarget_service.targetNames, notify=retargetStateChanged
@@ -251,6 +266,7 @@ class AppController(QObject):
             self._set_status(f"Dataset folder does not exist: {root}")
             return False
         self._project = RMSProject(dataset_root=root, dirty=True)
+        self._retarget_service.set_robot_packages(())
         self._edit_history.clear()
         self._restore_project_selection = False
         self._project_relink_path = ""
@@ -281,6 +297,7 @@ class AppController(QObject):
             self._set_status("Project dataset folder is missing; choose its new location.")
             return False
         self._project = candidate
+        self._retarget_service.set_robot_packages(candidate.robot_package_paths)
         self._edit_history.clear()
         self._restore_project_selection = True
         self._project_relink_path = ""
@@ -357,6 +374,7 @@ class AppController(QObject):
         root_path = Path(path).expanduser().resolve(strict=False)
         if self._project is None:
             self._project = RMSProject(dataset_root=root_path, dirty=True)
+            self._retarget_service.set_robot_packages(())
             self._restore_project_selection = False
             self.projectChanged.emit()
         if self._project is not None and root_path != self._project.dataset_root:
@@ -529,6 +547,8 @@ class AppController(QObject):
 
     @Slot()
     def play(self) -> None:
+        if self._retarget_workspace_active:
+            return
         if self._clock is not None:
             state = self._clock.play()
             if state.playing:
@@ -547,9 +567,46 @@ class AppController(QObject):
     def set_retarget_target(self, name: str) -> None:
         self._retarget_service.set_target(name)
 
+    @Slot(str, result=bool)
+    def import_robot_package(self, path: str) -> bool:
+        """Add a soma-chocolate-style source package to this project."""
+        if self._project is None:
+            self._set_status("Create or open a project before importing a robot package.")
+            return False
+        package_path = Path(path).expanduser().resolve(strict=False)
+        if not package_path.is_dir() or not (package_path / "pyproject.toml").is_file():
+            self._set_status("Choose a robot subpackage root containing pyproject.toml.")
+            return False
+        if package_path in self._project.robot_package_paths:
+            self._set_status(f"Robot subpackage is already in this project: {package_path.name}.")
+            return False
+        self._project = replace(
+            self._project,
+            robot_package_paths=(*self._project.robot_package_paths, package_path),
+            dirty=True,
+        )
+        self.projectChanged.emit()
+        self._retarget_service.set_robot_packages(self._project.robot_package_paths)
+        self._set_status(f"Imported robot subpackage path: {package_path.name}.")
+        return True
+
     @Slot(str, "QVariant")
     def set_retarget_config_value(self, path: str, value: object) -> None:
         self._retarget_service.set_config_value(path, value)
+
+    @Slot(bool)
+    def set_retarget_workspace_active(self, active: bool) -> None:
+        self._retarget_workspace_active = bool(active)
+        if self._retarget_workspace_active:
+            self.pause()
+        self._retarget_service.set_workspace_active(self._retarget_workspace_active)
+        if self._retarget_workspace_active:
+            self._refresh_retarget_viewport()
+        self.retargetStateChanged.emit()
+
+    @Slot(str, result=bool)
+    def save_retarget_config(self, path: str) -> bool:
+        return self._retarget_service.export_config(path)
 
     @Slot()
     def shutdown(self) -> None:
@@ -641,7 +698,8 @@ class AppController(QObject):
     @Slot(float)
     def set_speed(self, speed: float) -> None:
         if self._clock is not None:
-            self._clock.set_speed(speed)
+            state = self._clock.set_speed(speed)
+            self._playback_speed = state.speed
             self._emit_playback()
 
     @Slot()
@@ -789,6 +847,8 @@ class AppController(QObject):
         self._skeleton = None
         self._active_motion = {}
         self._viewport.clear()
+        self._retarget_viewport.set_timeline_frame(0)
+        self._retarget_viewport.set_comparison(None, self._retarget_service.config)
         self._timeline_view.set_clip(0.0, 1.0)
         self._refresh_retarget_context()
         self.activeMotionChanged.emit()
@@ -855,7 +915,7 @@ class AppController(QObject):
                 "duration": 0.0,
                 "total_frames": 0,
                 "fps": 0.0,
-                "speed": 1.0,
+                "speed": self._playback_speed,
                 "playing": False,
                 "direction": 1,
             }[name]
@@ -928,6 +988,7 @@ class AppController(QObject):
         self._motion = self._source_motion
         self._timer.stop()
         self._clock = PlaybackClock(self._motion.fps, self._sequence.frame_count)
+        self._clock.set_speed(self._playback_speed)
         self._viewport.set_motion(self._skeleton, self._motion)
         self._timeline_view.set_clip(
             self._sequence.frame_count / self._motion.fps, self._motion.fps
@@ -1129,7 +1190,7 @@ class AppController(QObject):
             )
             self._display_source_frame = location.source_frame if location else 0
             self._viewport.set_frame(self._display_source_frame)
-            self._viewport.set_timeline_frame(self._playback_snapshot.current_frame)
+            self._retarget_viewport.set_timeline_frame(self._playback_snapshot.current_frame)
         else:
             self._playback_snapshot = None
         self._refresh_retarget_context()
@@ -1143,6 +1204,12 @@ class AppController(QObject):
             self._active_edit_state,
             self._sequence,
             self.currentFrame,
+        )
+
+    def _refresh_retarget_viewport(self) -> None:
+        self._retarget_viewport.set_comparison(
+            self._retarget_service.currentResult,
+            self._retarget_service.config,
         )
 
     def _set_status(self, message: str) -> None:

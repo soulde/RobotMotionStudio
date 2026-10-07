@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import os
 import subprocess
 import sys
 
 import numpy as np
-import pytest
 
 from robot_motion_studio.core.models import SkeletonDefinition, SkeletonMotion
 from robot_motion_studio.core.retarget import RetargetResult
 from robot_motion_studio.viewport.controller import ViewportController
+from robot_motion_studio.viewport.retarget_controller import RetargetViewportController
 
 
 def _source_motion() -> tuple[SkeletonDefinition, SkeletonMotion]:
@@ -57,74 +59,163 @@ def _result(offset: float = 0.0) -> RetargetResult:
         scaled_joint_names=("root", "hand"),
         scaled_parent_indices=(-1, 0),
         scaled_joint_positions=scaled,
+        scaled_joint_orientations=np.tile([0.0, 0.0, 0.0, 1.0], (2, 2, 1)),
     )
+
+
+def test_source_viewport_controller_does_not_publish_retarget_state() -> None:
+    viewport = ViewportController()
+
+    assert not hasattr(viewport, "scaledLayer")
+    assert not hasattr(viewport, "robotLayer")
+    assert not hasattr(viewport, "visibleLayers")
+    assert not hasattr(viewport, "viewMode")
+    assert not hasattr(viewport, "correspondences")
+
+
+def test_dedicated_retarget_viewport_samples_only_its_result_layers() -> None:
+    module_name = "robot_motion_studio.viewport.retarget_controller"
+    assert importlib.util.find_spec(module_name) is not None
+    module = importlib.import_module(module_name)
+    retarget_view = module.RetargetViewportController()
+    source_view = ViewportController()
+    skeleton, motion = _source_motion()
+    source_view.set_motion(skeleton, motion)
+
+    retarget_view.set_comparison(
+        _result(),
+        {
+            "retargeter": {"ik_match_table": {"root": {"t_body": "knee", "r_body": "base"}}},
+            "scaler": {"human_joint_offsets": {"root": [[0.1, 0.2, 0.3], [0, 0, 0, 1]]}},
+        },
+    )
+    retarget_view.set_timeline_frame(11)
+
+    assert retarget_view.visibleLayers == ["scaled", "robot"]
+    assert retarget_view.viewMode == "retarget"
+    assert retarget_view.timelineFrame == 11
+    assert retarget_view.scaledLayer.jointPositions == [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]
+    assert retarget_view.robotLayer.jointPositions == [[2.0, 0.0, 0.0], [2.0, 2.0, 0.0]]
+    assert source_view.jointPositions == [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    assert retarget_view.correspondences == [
+        {
+            "humanJoint": "root",
+            "sourceIndex": 0,
+            "translationRobotIndex": 1,
+            "rotationRobotIndex": 0,
+        }
+    ]
+    retarget_view.select_correspondence("root")
+    assert retarget_view.selectedHumanJoint == "root"
+    assert retarget_view.selectedTransform == [[0.1, 0.2, 0.3], [0, 0, 0, 1]]
 
 
 def test_robot_and_scaled_layers_follow_the_shared_timeline_frame() -> None:
     skeleton, motion = _source_motion()
-    viewport = ViewportController()
-    viewport.set_motion(skeleton, motion)
-    viewport.set_retarget_result(_result())
-    viewport.set_frame(1)
-    viewport.set_timeline_frame(11)
+    source_view = ViewportController()
+    source_view.set_motion(skeleton, motion)
+    retarget_view = RetargetViewportController()
+    retarget_view.set_comparison(_result(), {})
+    retarget_view.set_timeline_frame(11)
 
-    assert viewport.frameIndex == 1
-    assert viewport.jointPositions == [[1.0, 0.0, 0.0], [1.0, 2.0, 0.0]]
-    assert viewport.robotLayer.jointPositions == [[2.0, 0.0, 0.0], [2.0, 2.0, 0.0]]
-    assert viewport.scaledLayer.jointNames == ["root", "hand"]
-    assert viewport.scaledLayer.jointPositions == [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]
+    assert source_view.frameIndex == 0
+    assert source_view.jointPositions == [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    assert retarget_view.robotLayer.jointPositions == [[2.0, 0.0, 0.0], [2.0, 2.0, 0.0]]
+    assert retarget_view.scaledLayer.jointNames == ["root", "hand"]
+    assert retarget_view.scaledLayer.jointPositions == [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]
+    assert retarget_view.scaledLayer.jointOrientations[0] == [0.0, 0.0, 0.0, 1.0]
 
 
 def test_replacing_and_clearing_retarget_result_replaces_both_layers() -> None:
-    viewport = ViewportController()
-    viewport.set_retarget_result(_result())
-    viewport.set_retarget_result(_result(offset=5.0))
+    viewport = RetargetViewportController()
+    viewport.set_comparison(_result(), {})
+    viewport.set_comparison(_result(offset=5.0), {})
     viewport.set_timeline_frame(10)
 
     assert viewport.robotLayer.jointPositions[0] == [5.0, 0.0, 0.0]
     assert viewport.scaledLayer.jointPositions[0] == [5.0, 0.0, 0.0]
-    viewport.set_retarget_result(None)
+    viewport.set_comparison(None, {})
     assert viewport.robotLayer.jointPositions == []
     assert viewport.scaledLayer.jointPositions == []
 
 
 def test_missing_robot_result_falls_back_to_source_view() -> None:
-    viewport = ViewportController()
+    source_view = ViewportController()
+    retarget_view = RetargetViewportController()
+    skeleton, motion = _source_motion()
+    source_view.set_motion(skeleton, motion)
 
-    for mode in ("scaled", "robot", "overlay", "side_by_side"):
-        viewport.set_view_mode(mode)
-        assert viewport.visibleLayers == ["source"]
+    assert source_view.jointNames == ["root", "hand"]
+    assert retarget_view.visibleLayers == []
 
 
-@pytest.mark.parametrize(
-    ("mode", "expected"),
-    [
-        ("source", ["source"]),
-        ("scaled", ["scaled"]),
-        ("robot", ["robot"]),
-        ("overlay", ["source", "robot"]),
-        ("side_by_side", ["source", "robot"]),
-    ],
-)
-def test_view_mode_selects_expected_skeleton_layers(mode: str, expected: list[str]) -> None:
-    viewport = ViewportController()
-    viewport.set_retarget_result(_result())
+def test_retarget_comparison_exposes_scaled_robot_layers_and_valid_correspondence() -> None:
+    viewport = RetargetViewportController()
+    transform = [[0.1, 0.2, 0.3], [0.0, 0.0, 0.0, 1.0]]
+
+    viewport.set_comparison(
+        _result(),
+        {
+            "retargeter": {
+                "ik_match_table": {
+                    "root": {
+                        "t_body": "knee",
+                        "r_body": "base",
+                        "t_weight": 4.0,
+                        "r_weight": 2.0,
+                    }
+                }
+            },
+            "scaler": {"human_joint_offsets": {"root": transform}},
+        },
+    )
     viewport.set_timeline_frame(10)
 
-    viewport.set_view_mode(mode)
+    assert viewport.viewMode == "retarget"
+    assert viewport.visibleLayers == ["scaled", "robot"]
+    assert viewport.correspondences == [
+        {
+            "humanJoint": "root",
+            "sourceIndex": 0,
+            "translationRobotIndex": 1,
+            "rotationRobotIndex": 0,
+        }
+    ]
+    viewport.select_correspondence("root")
+    assert viewport.selectedHumanJoint == "root"
+    assert viewport.selectedTransform == transform
 
-    assert viewport.visibleLayers == expected
+
+def test_retarget_comparison_reports_invalid_mapped_robot_body() -> None:
+    viewport = RetargetViewportController()
+    viewport.set_comparison(
+        _result(),
+        {
+            "retargeter": {"ik_match_table": {"root": {"t_body": "missing"}}},
+            "scaler": {"human_joint_offsets": {"root": [[0, 0, 0], [0, 0, 0, 1]]}},
+        },
+    )
+    viewport.set_timeline_frame(10)
+
+    assert viewport.correspondences == []
+    assert "missing" in viewport.correspondenceError
 
 
 def test_viewport_clamps_source_frame_and_robot_frames_use_exact_timeline_mapping() -> None:
     skeleton, motion = _source_motion()
     viewport = ViewportController()
     viewport.set_motion(skeleton, motion)
-    viewport.set_retarget_result(_result())
     viewport.set_frame(999)
-    viewport.set_timeline_frame(99)
 
     assert viewport.frameIndex == 1
+
+
+def test_retarget_viewport_uses_exact_timeline_frame_mapping() -> None:
+    viewport = RetargetViewportController()
+    viewport.set_comparison(_result(), {})
+    viewport.set_timeline_frame(99)
+
+    assert viewport.timelineFrame == 99
     assert viewport.robotLayer.jointPositions == []
     assert viewport.scaledLayer.jointPositions == []
 
@@ -134,13 +225,19 @@ def test_qml_loaders_reuse_the_native_canvas_for_overlay_and_side_by_side() -> N
     environment["QT_QPA_PLATFORM"] = "offscreen"
     script = r"""
 import json
+import math
 import numpy as np
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, QPoint, QPointF, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+from PySide6.QtQuick import QQuickItem
+import robot_motion_studio.app.retarget_service as retarget_service
 from robot_motion_studio.app.bootstrap import create_engine
+from robot_motion_studio.core.models import SkeletonDefinition, SkeletonMotion
 from robot_motion_studio.core.retarget import RetargetResult
 
 app = QApplication([])
+retarget_service.find_spec = lambda _name: None
 engine = create_engine()
 controller = engine._app_controller
 window = engine.rootObjects()[0]
@@ -153,7 +250,8 @@ viewport.set_retarget_result(RetargetResult(
     parent_indices=(-1,), joint_values=np.zeros((1, 1, 7)),
     joint_positions=np.zeros((1, 1, 3)), sample_rate=30.0,
     scaled_joint_names=("root",), scaled_parent_indices=(-1,),
-    scaled_joint_positions=np.ones((1, 1, 3))))
+        scaled_joint_positions=np.zeros((1, 1, 3)),
+    scaled_joint_orientations=np.array([[[0.0, 0.0, 0.0, 1.0]]])))
 viewport.set_timeline_frame(5)
 viewport.set_view_mode("side_by_side")
 app.processEvents()
@@ -177,6 +275,78 @@ viewport.set_view_mode("scaled")
 app.processEvents()
 assert loaders[names[2]].property("active")
 assert not loaders[names[0]].property("active")
+retarget_tab = window.findChild(QObject, "retargetWorkspaceTab")
+retarget_tab.click()
+app.processEvents()
+source_positions = np.array([[[0.0, 0.0, 0.0], [0.0, 581.0, 0.0]]])
+source_rotations = np.zeros((1, 2, 4))
+source_rotations[..., 3] = 1.0
+viewport.set_motion(
+    SkeletonDefinition(["root", "hand"], np.array([-1, 0]), source_positions[0]),
+    SkeletonMotion(30.0, source_positions, source_rotations, source_positions, source_rotations))
+comparison_result = RetargetResult(
+    request_id=2, config_revision=0, motion_path="/tmp/a.bvh", clip_id="clip-a",
+    source_frame_indices=(1,), timeline_frame_indices=(5,), joint_names=("root", "knee"),
+    parent_indices=(-1, 0), joint_values=np.zeros((1, 2, 7)),
+    joint_positions=np.array([[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]), sample_rate=30.0,
+    scaled_joint_names=("root", "knee"), scaled_parent_indices=(-1, 0),
+    scaled_joint_positions=np.array([[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]),
+    scaled_joint_orientations=np.tile([0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5)], (1, 2, 1)))
+viewport.set_retarget_comparison(comparison_result, {
+    "retargeter": {"ik_match_table": {"root": {"t_body": "root", "r_body": "root"}}},
+    "scaler": {"human_joint_offsets": {"root": [[0, 0, 0], [0, 0, math.sqrt(0.5), math.sqrt(0.5)]]}}
+})
+viewport.set_timeline_frame(5)
+viewport.select_correspondence("root")
+app.processEvents()
+retarget_view = window.findChild(QQuickItem, "retargetSkeletonViewport")
+assert abs(retarget_view.property("overlaySceneSpan") - 1.0) < 1e-6, (
+    retarget_view.property("overlaySceneSpan"), viewport.sceneSpan)
+manipulator = retarget_view.findChild(QObject, "retargetManipulatorCanvas")
+mouse_area = retarget_view.findChild(QObject, "retargetManipulatorMouseArea")
+assert manipulator is not None and manipulator.property("visible"), (
+    controller.retargetWorkspaceActive, viewport.viewMode,
+    window.findChild(QObject, "centerWorkspaceTabs").property("currentIndex"),
+    window.findChild(QObject, "retargetSkeletonViewport").property("visible"))
+assert mouse_area is not None and mouse_area.property("enabled")
+assert controller.viewport.selectedHumanJoint == "root"
+local_center = retarget_view.projectRetargetPoint([0.0, 0.0, 0.0]).toVariant()
+scene_center = retarget_view.mapToScene(QPointF(local_center[0], local_center[1]))
+QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                 QPoint(round(scene_center.x()), round(scene_center.y())))
+app.processEvents()
+assert controller.viewport.selectedHumanJoint == "root"
+axis = retarget_view.gizmoWorldAxis(0).toVariant()
+assert abs(axis[0]) < 1e-6 and abs(axis[1] - 1.0) < 1e-6, axis
+ring_point = retarget_view.gizmoRingPoint(0, [0.0, 0.0, 0.0], 0.0, 0.1).toVariant()
+assert abs(ring_point[0] + 0.1) < 1e-6 and abs(ring_point[1]) < 1e-6, ring_point
+initial_transform = viewport.selectedTransform
+preview_transform = [initial_transform[0], [0.0, 0.0, 1.0, 0.0]]
+retarget_view.setProperty("gizmoTransform", preview_transform)
+rotated_axis = retarget_view.gizmoWorldAxis(0).toVariant()
+assert abs(rotated_axis[1] - axis[1]) > 0.1, rotated_axis
+viewport.set_retarget_comparison(comparison_result, {
+    "retargeter": {"ik_match_table": {"root": {"t_body": "root", "r_body": "root"}}},
+    "scaler": {"human_joint_offsets": {"root": [[0, 0, 0], [0, 0, math.sqrt(0.5), math.sqrt(0.5)]]}}
+})
+app.processEvents()
+assert retarget_view.property("gizmoTransform")[1][2] == 1.0
+retarget_view.setProperty("gizmoTransform", initial_transform)
+axis_length = max(0.15, retarget_view.property("overlaySceneSpan") * 0.14)
+tip_local = retarget_view.projectRetargetPoint([axis[i] * axis_length for i in range(3)]).toVariant()
+tip_scene = retarget_view.mapToScene(QPointF(tip_local[0], tip_local[1]))
+tip = QPoint(round(tip_scene.x()), round(tip_scene.y()))
+pivot_local = retarget_view.projectRetargetPoint([0.0, 0.0, 0.0]).toVariant()
+pivot_scene = retarget_view.mapToScene(QPointF(pivot_local[0], pivot_local[1]))
+delta = QPoint(round((tip_scene.x() - pivot_scene.x()) * 0.3),
+               round((tip_scene.y() - pivot_scene.y()) * 0.3))
+QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, tip)
+QTest.mouseMove(window, tip + delta, 20)
+QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, tip + delta)
+app.processEvents()
+offset = controller.retargetService.config["scaler"]["human_joint_offsets"]["root"]
+assert abs(offset[0][0]) > 0.01 and abs(offset[0][1]) < 1e-6, offset
+rotation_before = offset[1]
 print(json.dumps({"sourceWidth": widths[0], "robotWidth": widths[1]}))
 """
     result = subprocess.run(

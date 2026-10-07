@@ -282,36 +282,80 @@ ApplicationWindow {
                     anchors.margins: 20
                     spacing: 14
 
-                    RowLayout {
+                    TabBar {
+                        id: workspaceTabs
+                        objectName: "centerWorkspaceTabs"
                         Layout.fillWidth: true
-                        Label {
-                            text: "Viewport"
-                            color: window.textColor
-                            font.pixelSize: 14
-                            font.weight: Font.DemiBold
+                        TabButton { objectName: "viewportWorkspaceTab"; text: "Viewport" }
+                        TabButton { objectName: "retargetWorkspaceTab"; text: "Retarget" }
+                        onCurrentIndexChanged: {
+                            var retargetActive = currentIndex === 1
+                            appController.set_retarget_workspace_active(retargetActive)
+                            if (retargetActive)
+                                appController.retargetService.refresh_targets()
                         }
-                        Item { Layout.fillWidth: true }
-                        ToolButton {
-                            text: "Reset View"
-                            onClicked: appController.viewport.reset_camera()
-                        }
-                        ToolButton {
-                            objectName: "openRetargetInspectorButton"
-                            text: "Retarget"
-                            onClicked: retargetDrawer.open()
-                        }
-                        CheckBox {
-                            text: "Follow Root"
-                            checked: appController.viewport.followRoot
-                            onToggled: appController.viewport.set_follow_root(checked)
-                        }
+                        Component.onCompleted: appController.set_retarget_workspace_active(currentIndex === 1)
                     }
 
-                    SkeletonViewport {
-                        objectName: "skeletonViewport"
+                    StackLayout {
+                        id: workspacePages
+                        objectName: "centerWorkspacePages"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        viewportModel: appController.viewport
+                        currentIndex: workspaceTabs.currentIndex
+
+                        ColumnLayout {
+                            spacing: 8
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label {
+                                    text: "Viewport"
+                                    color: window.textColor
+                                    font.pixelSize: 14
+                                    font.weight: Font.DemiBold
+                                }
+                                Item { Layout.fillWidth: true }
+                                ToolButton {
+                                    text: "Reset View"
+                                    onClicked: appController.viewport.reset_camera()
+                                }
+                                CheckBox {
+                                    text: "Follow Root"
+                                    checked: appController.viewport.followRoot
+                                    onToggled: appController.viewport.set_follow_root(checked)
+                                }
+                            }
+                            SkeletonViewport {
+                                objectName: "skeletonViewport"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                viewportModel: appController.viewport
+                            }
+                        }
+
+                        RowLayout {
+                            spacing: 10
+                            SkeletonViewport {
+                                objectName: "retargetSkeletonViewport"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                Layout.minimumWidth: 300
+                                viewportModel: appController.retargetViewport
+                                onRetargetPointSelected: function(humanJoint) {
+                                    appController.retargetViewport.select_correspondence(humanJoint)
+                                }
+                                onRetargetTransformEdited: function(humanJoint, transform) {
+                                    appController.set_retarget_config_value(
+                                        "scaler.human_joint_offsets." + humanJoint, transform)
+                                }
+                            }
+                            RetargetInspector {
+                                Layout.preferredWidth: Math.min(430, workspacePages.width * 0.46)
+                                Layout.minimumWidth: 330
+                                Layout.fillHeight: true
+                                controller: appController
+                            }
+                        }
                     }
                 }
             }
@@ -346,6 +390,7 @@ ApplicationWindow {
                     Button {
                         implicitHeight: window.compactControlHeight
                         text: "◀"
+                        enabled: !appController.retargetWorkspaceActive
                         ToolTip.text: "Reverse playback"
                         ToolTip.visible: hovered
                         onClicked: appController.reverse_playback()
@@ -355,9 +400,11 @@ ApplicationWindow {
                         implicitHeight: window.compactControlHeight
                         text: appController.playing ? "Ⅱ" : "▶"
                         highlighted: true
+                        enabled: !appController.retargetWorkspaceActive
                         onClicked: appController.toggle_playback()
                     }
                     Button {
+                        objectName: "nextFrameButton"
                         implicitHeight: window.compactControlHeight
                         text: "▶|"
                         ToolTip.text: "Next frame"
@@ -451,23 +498,6 @@ ApplicationWindow {
                     projectActions: projectTitleBar
                 }
             }
-        }
-    }
-
-    Drawer {
-        id: retargetDrawer
-        objectName: "retargetInspectorDrawer"
-        edge: Qt.RightEdge
-        width: Math.min(440, window.width * 0.42)
-        height: window.height - projectTitleBar.height
-        y: projectTitleBar.height
-        modal: false
-        focus: false
-        onOpened: appController.retargetService.refresh_targets()
-
-        RetargetInspector {
-            anchors.fill: parent
-            controller: appController
         }
     }
 

@@ -220,7 +220,88 @@ def test_retarget_viewport_uses_exact_timeline_frame_mapping() -> None:
     assert viewport.scaledLayer.jointPositions == []
 
 
-def test_qml_loaders_reuse_the_native_canvas_for_overlay_and_side_by_side() -> None:
+def test_qml_workspace_viewports_bind_to_independent_models() -> None:
+    environment = os.environ.copy()
+    environment["QT_QPA_PLATFORM"] = "offscreen"
+    script = r"""
+import os
+import numpy as np
+from PySide6.QtCore import QObject
+from PySide6.QtWidgets import QApplication
+from PySide6.QtQuick import QQuickItem
+import robot_motion_studio.app.retarget_service as retarget_service
+from robot_motion_studio.app.bootstrap import create_engine
+from robot_motion_studio.core.retarget import RetargetResult
+
+app = QApplication([])
+retarget_service.find_spec = lambda _name: None
+engine = create_engine()
+controller = engine._app_controller
+window = engine.rootObjects()[0]
+window.show()
+app.processEvents()
+window.findChild(QObject, "retargetWorkspaceTab").click()
+app.processEvents()
+source_view = window.findChild(QQuickItem, "skeletonViewport")
+retarget_view = window.findChild(QQuickItem, "retargetSkeletonViewport")
+assert source_view is not None and retarget_view is not None
+assert source_view.property("viewportModel") == controller.viewport
+assert retarget_view.property("viewportModel") == controller.retargetViewport
+assert source_view.property("viewportModel") != retarget_view.property("viewportModel")
+result = RetargetResult(
+    request_id=1, config_revision=0, motion_path="/tmp/walk.bvh", clip_id="clip-1",
+    source_frame_indices=(0,), timeline_frame_indices=(0,), joint_names=("base",),
+    parent_indices=(-1,), joint_values=np.zeros((1, 1, 7)),
+    joint_positions=np.array([[[0.0, 0.0, 0.0]]]), sample_rate=30.0,
+    scaled_joint_names=("root",), scaled_parent_indices=(-1,),
+    scaled_joint_positions=np.array([[[0.0, 0.0, 0.0]]]),
+    scaled_joint_orientations=np.array([[[0.0, 0.0, 0.0, 1.0]]]),
+)
+controller.retargetViewport.set_comparison(result, {
+    "retargeter": {"ik_match_table": {"root": {"t_body": "base", "r_body": "base"}}},
+    "scaler": {"human_joint_offsets": {"root": [[0, 0, 0], [0, 0, 0, 1]]}},
+})
+controller.retargetViewport.set_timeline_frame(0)
+controller.retargetViewport.select_correspondence("root")
+app.processEvents()
+inspector = window.findChild(QObject, "retargetInspector")
+source_layers = source_view.property("visibleLayers")
+retarget_layers = retarget_view.property("visibleLayers")
+source_layers = source_layers.toVariant() if hasattr(source_layers, "toVariant") else source_layers
+retarget_layers = retarget_layers.toVariant() if hasattr(retarget_layers, "toVariant") else retarget_layers
+assert source_layers == ["source"]
+assert retarget_layers == ["scaled", "robot"]
+assert inspector.property("selectedJoint") == "root"
+assert retarget_view.findChild(QObject, "scaledSkeletonCanvasLoader").property("active")
+assert retarget_view.findChild(QObject, "robotSkeletonCanvasLoader").property("active")
+
+source_view.setProperty("cameraZoom", 1.4)
+retarget_view.setProperty("cameraZoom", 1.8)
+controller.viewport.reset_camera()
+app.processEvents()
+assert source_view.property("cameraZoom") == 1.0
+assert retarget_view.property("cameraZoom") == 1.8
+controller.retargetViewport.reset_camera()
+app.processEvents()
+assert source_view.property("cameraZoom") == 1.0
+assert retarget_view.property("cameraZoom") == 1.0
+controller.shutdown()
+print("independent workspace view models")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        check=False,
+        env=environment,
+        text=True,
+        timeout=15,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "independent workspace view models"
+
+
+def test_qml_retarget_gizmo_uses_the_independent_comparison_viewport() -> None:
     environment = os.environ.copy()
     environment["QT_QPA_PLATFORM"] = "offscreen"
     script = r"""
@@ -243,45 +324,32 @@ controller = engine._app_controller
 window = engine.rootObjects()[0]
 window.show()
 app.processEvents()
-viewport = controller.viewport
-viewport.set_retarget_result(RetargetResult(
+source_view = controller.viewport
+viewport = controller.retargetViewport
+viewport.set_comparison(RetargetResult(
     request_id=1, config_revision=0, motion_path="/tmp/a.bvh", clip_id="clip-a",
     source_frame_indices=(1,), timeline_frame_indices=(5,), joint_names=("root",),
     parent_indices=(-1,), joint_values=np.zeros((1, 1, 7)),
     joint_positions=np.zeros((1, 1, 3)), sample_rate=30.0,
     scaled_joint_names=("root",), scaled_parent_indices=(-1,),
         scaled_joint_positions=np.zeros((1, 1, 3)),
-    scaled_joint_orientations=np.array([[[0.0, 0.0, 0.0, 1.0]]])))
+    scaled_joint_orientations=np.array([[[0.0, 0.0, 0.0, 1.0]]])), {})
 viewport.set_timeline_frame(5)
-viewport.set_view_mode("side_by_side")
 app.processEvents()
-names = ("sourceSkeletonCanvasLoader", "robotSkeletonCanvasLoader", "scaledSkeletonCanvasLoader")
-loaders = {name: window.findChild(QObject, name) for name in names}
-assert all(loaders.values())
-assert loaders[names[0]].property("active")
-assert loaders[names[1]].property("active"), (
-    controller.viewport.visibleLayers,
-    controller.viewport.robotLayer.available,
-    loaders[names[1]].property("layerModel"),
-    loaders[names[1]].property("active"),
-)
-assert not loaders[names[2]].property("active")
-source = window.findChild(QObject, "skeletonCanvas")
-robot = window.findChild(QObject, "robotSkeletonCanvas")
-assert source is not None and robot is not None
-assert abs(source.property("width") - robot.property("width")) < 1
-widths = [source.property("width"), robot.property("width")]
-viewport.set_view_mode("scaled")
-app.processEvents()
-assert loaders[names[2]].property("active")
-assert not loaders[names[0]].property("active")
+source_viewport = window.findChild(QQuickItem, "skeletonViewport")
+assert source_viewport is not None
+source_loader = source_viewport.findChild(QObject, "sourceSkeletonCanvasLoader")
+assert source_loader is not None and source_loader.property("active")
+assert source_viewport.findChild(QObject, "scaledSkeletonCanvasLoader").property("active") is False
+assert source_viewport.findChild(QObject, "robotSkeletonCanvasLoader").property("active") is False
 retarget_tab = window.findChild(QObject, "retargetWorkspaceTab")
 retarget_tab.click()
 app.processEvents()
+assert controller.retargetWorkspaceActive
 source_positions = np.array([[[0.0, 0.0, 0.0], [0.0, 581.0, 0.0]]])
 source_rotations = np.zeros((1, 2, 4))
 source_rotations[..., 3] = 1.0
-viewport.set_motion(
+source_view.set_motion(
     SkeletonDefinition(["root", "hand"], np.array([-1, 0]), source_positions[0]),
     SkeletonMotion(30.0, source_positions, source_rotations, source_positions, source_rotations))
 comparison_result = RetargetResult(
@@ -292,7 +360,7 @@ comparison_result = RetargetResult(
     scaled_joint_names=("root", "knee"), scaled_parent_indices=(-1, 0),
     scaled_joint_positions=np.array([[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]),
     scaled_joint_orientations=np.tile([0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5)], (1, 2, 1)))
-viewport.set_retarget_comparison(comparison_result, {
+viewport.set_comparison(comparison_result, {
     "retargeter": {"ik_match_table": {"root": {"t_body": "root", "r_body": "root"}}},
     "scaler": {"human_joint_offsets": {"root": [[0, 0, 0], [0, 0, math.sqrt(0.5), math.sqrt(0.5)]]}}
 })
@@ -309,13 +377,13 @@ assert manipulator is not None and manipulator.property("visible"), (
     window.findChild(QObject, "centerWorkspaceTabs").property("currentIndex"),
     window.findChild(QObject, "retargetSkeletonViewport").property("visible"))
 assert mouse_area is not None and mouse_area.property("enabled")
-assert controller.viewport.selectedHumanJoint == "root"
+assert controller.retargetViewport.selectedHumanJoint == "root"
 local_center = retarget_view.projectRetargetPoint([0.0, 0.0, 0.0]).toVariant()
 scene_center = retarget_view.mapToScene(QPointF(local_center[0], local_center[1]))
 QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
                  QPoint(round(scene_center.x()), round(scene_center.y())))
 app.processEvents()
-assert controller.viewport.selectedHumanJoint == "root"
+assert controller.retargetViewport.selectedHumanJoint == "root"
 axis = retarget_view.gizmoWorldAxis(0).toVariant()
 assert abs(axis[0]) < 1e-6 and abs(axis[1] - 1.0) < 1e-6, axis
 ring_point = retarget_view.gizmoRingPoint(0, [0.0, 0.0, 0.0], 0.0, 0.1).toVariant()
@@ -325,7 +393,7 @@ preview_transform = [initial_transform[0], [0.0, 0.0, 1.0, 0.0]]
 retarget_view.setProperty("gizmoTransform", preview_transform)
 rotated_axis = retarget_view.gizmoWorldAxis(0).toVariant()
 assert abs(rotated_axis[1] - axis[1]) > 0.1, rotated_axis
-viewport.set_retarget_comparison(comparison_result, {
+viewport.set_comparison(comparison_result, {
     "retargeter": {"ik_match_table": {"root": {"t_body": "root", "r_body": "root"}}},
     "scaler": {"human_joint_offsets": {"root": [[0, 0, 0], [0, 0, math.sqrt(0.5), math.sqrt(0.5)]]}}
 })
@@ -347,7 +415,7 @@ app.processEvents()
 offset = controller.retargetService.config["scaler"]["human_joint_offsets"]["root"]
 assert abs(offset[0][0]) > 0.01 and abs(offset[0][1]) < 1e-6, offset
 rotation_before = offset[1]
-print(json.dumps({"sourceWidth": widths[0], "robotWidth": widths[1]}))
+print(json.dumps({"retargetLayers": viewport.visibleLayers}))
 """
     result = subprocess.run(
         [sys.executable, "-c", script],

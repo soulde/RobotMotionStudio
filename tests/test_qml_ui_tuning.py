@@ -219,7 +219,7 @@ print(json.dumps({
     assert values["shortcutsEnabledWithoutText"]
 
 
-def test_retarget_inspector_controls_feedback_and_project_isolation() -> None:
+def test_retarget_workspace_tabs_controls_feedback_and_project_isolation() -> None:
     environment = os.environ.copy()
     environment["QT_QPA_PLATFORM"] = "offscreen"
     script = r"""
@@ -228,10 +228,12 @@ import tempfile
 from pathlib import Path
 from PySide6.QtCore import QObject, QSettings
 from PySide6.QtWidgets import QApplication
+import robot_motion_studio.app.retarget_service as retarget_service
 from robot_motion_studio.app.bootstrap import create_engine
 from robot_motion_studio.app.retarget_preferences import RetargetPreferences
 
 app = QApplication([])
+retarget_service.find_spec = lambda _name: None
 engine = create_engine()
 controller = engine._app_controller
 service = controller.retargetService
@@ -245,25 +247,30 @@ window = engine.rootObjects()[0]
 window.show()
 app.processEvents()
 before_dirty = controller.projectDirty
-drawer = window.findChild(QObject, "retargetInspectorDrawer")
-button = window.findChild(QObject, "openRetargetInspectorButton")
-assert drawer is not None and button is not None
-button.click()
+tabs = window.findChild(QObject, "centerWorkspaceTabs")
+retarget_tab = window.findChild(QObject, "retargetWorkspaceTab")
+assert tabs is not None and retarget_tab is not None
+retarget_tab.click()
 app.processEvents()
+assert controller.retargetWorkspaceActive
+assert window.findChild(QObject, "retargetInspectorDrawer") is None
 objects = {name: window.findChild(QObject, name) for name in (
-    "retargetInspector", "retargetTargetCombo", "retargetViewModeCombo",
-    "retargetLiveFitCheckBox", "retargetScaleRatioField",
+    "retargetInspector", "retargetTargetCombo", "retargetInspectorTabs",
+    "importRobotPackageButton", "robotPackageFolderDialog",
+    "saveRetargetConfigButton", "retargetScaleRatioField", "retargetCorrespondenceCombo",
     "retargetIterationsSpinBox", "fitCurrentRetargetButton",
-    "retargetClipButton", "retargetStatusLabel", "retargetUnavailableLabel",
+    "retargetClipButton", "retargetStatusLabel", "retargetStalePreviewLabel",
+    "retargetUnavailableLabel",
+    "retargetSkeletonViewport", "retargetManipulatorCanvas", "retargetManipulatorMouseArea",
+    "nextFrameButton",
 )}
 assert not [name for name, item in objects.items() if item is None]
 assert objects["retargetUnavailableLabel"].property("visible")
+assert not objects["retargetStalePreviewLabel"].property("visible")
 assert "uv sync --extra retarget" in objects["retargetUnavailableLabel"].property("text")
-controller.viewport.set_view_mode("overlay")
-app.processEvents()
-assert objects["retargetViewModeCombo"].property("currentText") == "overlay"
 assert not objects["fitCurrentRetargetButton"].property("enabled")
 assert not objects["retargetClipButton"].property("enabled")
+assert objects["nextFrameButton"].property("enabled")
 
 # Config preferences belong to the user settings, not the current RMS project.
 service._target_defaults[service.target] = {
@@ -279,7 +286,8 @@ service._busy = True
 service._status = "running"
 service.stateChanged.emit()
 app.processEvents()
-assert objects["retargetStatusLabel"].property("text") == "Retargeting…"
+assert objects["retargetStatusLabel"].property("text") == "Retargeting current frame…", (
+    service.busy, service.status, objects["retargetStatusLabel"].property("text"))
 assert not objects["fitCurrentRetargetButton"].property("enabled")
 service._busy = False
 service._error = "solver configuration failed"
@@ -291,7 +299,7 @@ error_label = window.findChild(QObject, "retargetErrorLabel")
 assert error_label is not None and error_label.property("visible")
 assert error_label.property("text") == "solver configuration failed"
 assert controller.projectDirty == before_dirty
-print(json.dumps({"projectDirty": controller.projectDirty, "viewMode": controller.viewport.viewMode}))
+print(json.dumps({"projectDirty": controller.projectDirty, "viewMode": controller.retargetViewport.viewMode}))
 settings.clear()
 controller.shutdown()
 """
@@ -306,4 +314,38 @@ controller.shutdown()
 
     assert result.returncode == 0, result.stderr
     values = json.loads(result.stdout)
-    assert values["viewMode"] == "overlay"
+    assert values["viewMode"] == "retarget"
+
+
+def test_project_dialog_converts_qml_file_urls_to_local_paths() -> None:
+    environment = os.environ.copy()
+    environment["QT_QPA_PLATFORM"] = "offscreen"
+    script = r"""
+from PySide6.QtCore import Q_ARG, QMetaObject, Q_RETURN_ARG, Qt, QObject
+from PySide6.QtWidgets import QApplication
+from robot_motion_studio.app.bootstrap import create_engine
+
+app = QApplication([])
+engine = create_engine()
+window = engine.rootObjects()[0]
+title_bar = window.findChild(QObject, "projectTitleBar")
+assert title_bar is not None
+converted = QMetaObject.invokeMethod(
+    title_bar,
+    "localFilePath",
+    Qt.DirectConnection,
+    Q_RETURN_ARG("QVariant"),
+    Q_ARG("QVariant", "file:///home/jvwei/motion%20测试.bvh"),
+)
+assert converted == "/home/jvwei/motion 测试.bvh", converted
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        check=False,
+        env=environment,
+        text=True,
+        timeout=15,
+    )
+
+    assert result.returncode == 0, result.stderr

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import importlib
 import json
+import sys
 import tempfile
+import tomllib
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from math import isclose
@@ -23,6 +26,50 @@ class SomaRetargetError(RuntimeError):
     """Actionable retargeting error with backend traceback kept out of UI data."""
 
 
+def _newton_body_parent_indices(
+    body_count: int, joint_parents: tuple[int, ...], joint_children: tuple[int, ...]
+) -> tuple[int, ...]:
+    """Convert Newton's joint-edge arrays into the parent-first body hierarchy RMS uses."""
+    if len(joint_parents) != len(joint_children):
+        raise SomaRetargetError("Newton returned misaligned joint parent and child arrays")
+
+    parents = [-1] * body_count
+    for parent, child in zip(joint_parents, joint_children, strict=True):
+        if not 0 <= child < body_count or not -1 <= parent < body_count or parent == child:
+            raise SomaRetargetError("Newton returned an invalid body hierarchy")
+        if parent >= child:
+            raise SomaRetargetError("Newton body order is not parent-first")
+        if parents[child] != -1 and parents[child] != parent:
+            raise SomaRetargetError("Newton returned multiple parents for one body")
+        parents[child] = parent
+
+    roots = [index for index, parent in enumerate(parents) if parent == -1]
+    if roots != [0]:
+        raise SomaRetargetError("Newton body hierarchy must contain one root at index zero")
+    return tuple(parents)
+
+
+def _sample_rates_match(actual: float, expected: float) -> bool:
+    """Accept precise BVH rates and the fork's documented two-decimal rate normalization."""
+    return isclose(actual, expected, rel_tol=1e-6) or round(actual, 2) == round(expected, 2)
+
+
+def _scaled_joint_positions(global_transforms: np.ndarray) -> np.ndarray:
+    """Extract translation columns from the fork's [x, y, z, qx, qy, qz, qw] arrays."""
+    transforms = np.asarray(global_transforms, dtype=np.float64)
+    if transforms.ndim != 2 or transforms.shape[1] < 3:
+        raise SomaRetargetError("scaled skeleton returned invalid global transforms")
+    return np.array(transforms[:, :3], copy=True)
+
+
+def _scaled_joint_orientations(global_transforms: np.ndarray) -> np.ndarray:
+    """Extract XYZW world rotations from the fork's [x, y, z, qx, qy, qz, qw] arrays."""
+    transforms = np.asarray(global_transforms, dtype=np.float64)
+    if transforms.ndim != 2 or transforms.shape[1] < 7:
+        raise SomaRetargetError("scaled skeleton returned invalid global orientations")
+    return np.array(transforms[:, 3:7], copy=True)
+
+
 class SomaRetargetAdapter:
     """Run one RMS frame selection through the installed SOMA pipeline."""
 
@@ -39,12 +86,56 @@ class SomaRetargetAdapter:
         self._robot_fk = robot_fk
         self._catalog_loader = catalog_loader
         self._device_scope = device_scope
+        self._robot_package_paths: tuple[str, ...] = ()
+
+    def configure_robot_packages(self, package_paths: tuple[str, ...]) -> None:
+        """Load project-local robot subpackages using the soma-chocolate entry-point contract."""
+        self._robot_package_paths = tuple(package_paths)
 
     def list_targets(self) -> RetargetCatalog:
         """Return the fork registry's SOMA targets and their current defaults."""
         if self._catalog_loader is None:
             raise SomaRetargetError("robot target catalog is unavailable")
-        return self._catalog_loader()
+        package_errors = self._load_project_robot_packages()
+        catalog = self._catalog_loader()
+        if package_errors:
+            return RetargetCatalog(catalog.targets, "; ".join(package_errors))
+        return catalog
+
+    def _load_project_robot_packages(self) -> list[str]:
+        if not self._robot_package_paths:
+            return []
+        try:
+            from soma_retargeter.robotics import robot_registry
+            from soma_retargeter.robotics.robot_registry import TargetRobot
+        except ImportError as error:
+            raise SomaRetargetError("SOMA robot package registry is unavailable") from error
+
+        errors: list[str] = []
+        for package_path in self._robot_package_paths:
+            root = Path(package_path).expanduser().resolve(strict=False)
+            metadata_path = root / "pyproject.toml"
+            if not root.is_dir() or not metadata_path.is_file():
+                errors.append(f"{root.name}: folder or pyproject.toml not found at {root}")
+                continue
+            try:
+                metadata = tomllib.loads(metadata_path.read_text(encoding="utf-8"))
+                entries = metadata["project"]["entry-points"]["soma_retargeter.targets"]
+                if not isinstance(entries, dict) or not entries:
+                    raise ValueError("no soma_retargeter.targets entry points")
+                sys.path.insert(0, str(root))
+                importlib.invalidate_caches()
+                for module_attribute in entries.values():
+                    module_name, separator, attribute_name = str(module_attribute).partition(":")
+                    if not separator or not module_name or not attribute_name:
+                        raise ValueError(f"invalid entry point: {module_attribute}")
+                    register = getattr(importlib.import_module(module_name), attribute_name)
+                    register(robot_registry.registry.register, TargetRobot)
+            except Exception as error:  # noqa: BLE001 - present package load errors in target UI.
+                errors.append(
+                    f"{root.name}: {str(error).splitlines()[0] or 'could not load package'}"
+                )
+        return errors
 
     def run(self, request: RetargetRequest) -> RetargetResult:
         """Retarget exactly the requested source poses and convert them to FK data."""
@@ -66,7 +157,7 @@ class SomaRetargetAdapter:
         source_frames = np.asarray(request.source_frame_indices, dtype=np.int64)
         if source_frames.max() >= source_buffer.num_frames:
             raise SomaRetargetError("selected source frame is outside the BVH motion")
-        if not isclose(float(source_buffer.sample_rate), request.sample_rate, rel_tol=1e-6):
+        if not _sample_rates_match(float(source_buffer.sample_rate), request.sample_rate):
             raise SomaRetargetError("request sample rate does not match the BVH motion")
 
         selected_transforms = np.array(source_buffer.local_transforms[source_frames], copy=True)
@@ -92,11 +183,11 @@ class SomaRetargetAdapter:
             raise SomaRetargetError(
                 f"SOMA pipeline returned {output.num_frames} frames; expected {len(source_frames)}"
             )
-        if not isclose(float(output.sample_rate), request.sample_rate, rel_tol=1e-6):
+        if not _sample_rates_match(float(output.sample_rate), request.sample_rate):
             raise SomaRetargetError("SOMA pipeline changed the source sample rate")
 
         fk_data = self._robot_fk(output_buffers, pipeline, selected_buffer)
-        if len(fk_data) != 7:
+        if len(fk_data) != 8:
             raise SomaRetargetError("robot FK conversion did not return both skeleton layers")
         (
             names,
@@ -106,6 +197,7 @@ class SomaRetargetAdapter:
             scaled_names,
             scaled_parents,
             scaled_positions,
+            scaled_orientations,
         ) = fk_data
         return RetargetResult(
             request_id=request.request_id,
@@ -118,10 +210,12 @@ class SomaRetargetAdapter:
             parent_indices=tuple(parents),
             joint_values=joint_values,
             joint_positions=joint_positions,
-            sample_rate=float(output.sample_rate),
+            # The fork rounds rates to two decimals; RMS retains the source BVH's precise timing.
+            sample_rate=request.sample_rate,
             scaled_joint_names=tuple(scaled_names),
             scaled_parent_indices=tuple(scaled_parents),
             scaled_joint_positions=scaled_positions,
+            scaled_joint_orientations=scaled_orientations,
         )
 
     @classmethod
@@ -199,13 +293,18 @@ class SomaRetargetAdapter:
             model = builder.finalize()
             state = model.state()
             joint_names = tuple(get_name_from_label(label) for label in builder.body_label)
-            parent_indices = tuple(int(parent) for parent in builder.body_parent)
+            parent_indices = _newton_body_parent_indices(
+                builder.body_count,
+                tuple(int(parent) for parent in builder.joint_parent),
+                tuple(int(child) for child in builder.joint_child),
+            )
             body_values: list[np.ndarray] = []
             body_positions: list[np.ndarray] = []
             scaler = pipeline.human_robot_scaler
             scaled_names: tuple[str, ...] | None = None
             scaled_parents: tuple[int, ...] | None = None
             scaled_positions: list[np.ndarray] = []
+            scaled_orientations: list[np.ndarray] = []
             for frame in output_buffers[0].data:
                 wp.copy(model.joint_q, wp.array(frame, dtype=wp.float32))
                 newton.eval_fk(model, model.joint_q, model.joint_qd, state)
@@ -225,9 +324,8 @@ class SomaRetargetAdapter:
                 global_transforms = scaled_skeleton.compute_global_transforms(
                     scaled_skeleton.reference_local_transforms
                 )
-                scaled_positions.append(
-                    np.asarray([tuple(transform.p) for transform in global_transforms])
-                )
+                scaled_positions.append(_scaled_joint_positions(global_transforms))
+                scaled_orientations.append(_scaled_joint_orientations(global_transforms))
             return (
                 joint_names,
                 parent_indices,
@@ -236,6 +334,7 @@ class SomaRetargetAdapter:
                 scaled_names or (),
                 scaled_parents or (),
                 np.stack(scaled_positions),
+                np.stack(scaled_orientations),
             )
 
         return cls(

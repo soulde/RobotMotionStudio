@@ -7,12 +7,16 @@ from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QCoreApplication
+from PySide6.QtTest import QTest
 
+from robot_motion_studio.app.retarget_service import RetargetService
 from robot_motion_studio.core.retarget import RetargetCatalog, RetargetRequest, RetargetResult
 from robot_motion_studio.dataset.adapters.soma_bvh import parse_bvh
 from robot_motion_studio.retarget.worker import RetargetWorker
 
 _ENABLED = os.environ.get("RMS_RUN_RETARGET_INTEGRATION") == "1"
+_APP = QCoreApplication.instance() or QCoreApplication([])
 try:
     _BACKEND_INSTALLED = find_spec("soma_retargeter") is not None
 except (ImportError, ValueError):
@@ -103,3 +107,59 @@ def test_optional_fork_fits_frame_and_clip_without_mutating_source() -> None:
         assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
     finally:
         worker.stop()
+
+
+def test_optional_fork_fits_single_frame_on_cpu() -> None:
+    source_value = os.environ.get("RMS_RETARGET_BVH", "").strip()
+    if not source_value:
+        pytest.fail("set RMS_RETARGET_BVH to a small local SOMA BVH when enabling this smoke")
+    source = Path(source_value).expanduser().resolve(strict=True)
+    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    _, motion = parse_bvh(source)
+
+    worker = RetargetWorker()
+    try:
+        worker.start()
+        worker.load_catalog()
+        catalog = _wait_for(worker, RetargetCatalog)
+        if catalog.error or not catalog.targets:
+            pytest.fail(catalog.error or "fork returned no configured SOMA robot targets")
+        target = catalog.targets[0]
+        worker.submit(
+            RetargetRequest(
+                request_id=1,
+                config_revision=0,
+                motion_path=str(source),
+                clip_id="integration-fit-cpu",
+                source_frame_indices=(0,),
+                timeline_frame_indices=(0,),
+                sample_rate=motion.fps,
+                target=target.name,
+                config={
+                    "retargeter": target.retargeter_config,
+                    "scaler": target.scaler_config,
+                },
+                operation="fit_frame",
+            )
+        )
+        result = _wait_for(worker, RetargetResult)
+        assert result.joint_values.shape[0] == 1
+        assert result.joint_positions.shape[0] == 1
+        assert result.sample_rate == pytest.approx(motion.fps)
+        assert hashlib.sha256(source.read_bytes()).hexdigest() == source_hash
+    finally:
+        worker.stop()
+
+
+def test_optional_service_refreshes_robot_catalog() -> None:
+    service = RetargetService(dependency_available=lambda: True)
+    try:
+        service.refresh_targets()
+        deadline = time.monotonic() + 15
+        while service.catalogLoading and time.monotonic() < deadline:
+            QTest.qWait(50)
+
+        assert not service.catalogLoading, service.error or "catalog refresh timed out"
+        assert len(service.targetNames) == 5, service.error
+    finally:
+        service.shutdown()

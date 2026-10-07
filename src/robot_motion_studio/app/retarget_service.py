@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import copy
+import json
+import logging
+import os
+import tempfile
 from collections.abc import Callable, Sequence
 from importlib.util import find_spec
+from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
+from robot_motion_studio.app.retarget_config_export import build_target_config_export
 from robot_motion_studio.app.retarget_preferences import RetargetPreferences
 from robot_motion_studio.core.editing import MotionEditState
 from robot_motion_studio.core.retarget import (
@@ -26,6 +32,9 @@ def _retarget_extra_available() -> bool:
         return find_spec("soma_retargeter") is not None
     except (ImportError, ValueError):
         return False
+
+
+logger = logging.getLogger(__name__)
 
 
 class RetargetService(QObject):
@@ -49,6 +58,7 @@ class RetargetService(QObject):
         self._dependency_available = dependency_available
         self._available = bool(dependency_available())
         self._target_names = tuple(target_names)
+        self._robot_package_paths: tuple[str, ...] = ()
         self._preferences = preferences or RetargetPreferences()
         preferred_target = self._preferences.target_name
         self._target = (
@@ -63,9 +73,15 @@ class RetargetService(QObject):
         self._target_defaults: dict[str, dict[str, object]] = {}
         self._catalog_loading = False
         self._live_fit = False
+        self._workspace_active = False
         self._config_revision = 0
         self._next_request_id = 1
         self._active_request_id: int | None = None
+        self._active_request: RetargetRequest | None = None
+        self._inflight_request_id: int | None = None
+        self._inflight_request: RetargetRequest | None = None
+        self._pending_request: RetargetRequest | None = None
+        self._pending_clip_request: RetargetRequest | None = None
         self._active_operation = ""
         self._worker: object | None = None
         self._worker_started = False
@@ -77,6 +93,7 @@ class RetargetService(QObject):
             else ""
         )
         self._current_result: RetargetResult | None = None
+        self._current_result_operation = ""
         self._motion_path = ""
         self._edit_state: MotionEditState | None = None
         self._sequence: TimelineSequence | None = None
@@ -95,6 +112,16 @@ class RetargetService(QObject):
     status = Property(str, lambda self: self._status, notify=stateChanged)
     error = Property(str, lambda self: self._error, notify=errorChanged)
     currentResult = Property(object, lambda self: self._current_result, notify=resultChanged)
+    previewStale = Property(bool, lambda self: self._preview_is_stale(), notify=stateChanged)
+    previewFrame = Property(
+        int,
+        lambda self: (
+            self._current_result.timeline_frame_indices[0]
+            if self._current_result is not None
+            else -1
+        ),
+        notify=resultChanged,
+    )
     target = Property(str, lambda self: self._target, notify=stateChanged)
     targetNames = Property(
         "QVariantList", lambda self: list(self._target_names), notify=stateChanged
@@ -131,6 +158,8 @@ class RetargetService(QObject):
                 self.errorChanged.emit()
         elif playhead_changed and self._active_operation == "fit_frame":
             self._invalidate_active()
+        if (identity_changed or playhead_changed) and self._auto_fit_enabled():
+            self.schedule_current_frame_fit()
 
     @Slot()
     def fit_current_frame(self) -> None:
@@ -150,6 +179,71 @@ class RetargetService(QObject):
             timeline_frames=(location.sequence_frame,),
         )
         self._submit(request)
+
+    @Slot(bool)
+    def set_workspace_active(self, active: bool) -> None:
+        """Enable automatic current-frame fitting only while the Retarget workspace is active."""
+        active = bool(active)
+        if active == self._workspace_active:
+            return
+        self._workspace_active = active
+        self._live_timer.stop()
+        if active:
+            self.schedule_current_frame_fit()
+        else:
+            self._invalidate_active()
+        self.stateChanged.emit()
+
+    @Slot()
+    def schedule_current_frame_fit(self) -> None:
+        """Debounce a current-frame fit while automatic fitting is enabled."""
+        if not self._auto_fit_enabled() or self._sequence is None or self._edit_state is None:
+            return
+        if not self._available:
+            return
+        if not self._target_names and not self._catalog_loading:
+            self.refresh_targets()
+            return
+        if self._sequence is not None and self._edit_state is not None:
+            self._live_timer.start()
+
+    def _auto_fit_enabled(self) -> bool:
+        return self._workspace_active or self._live_fit
+
+    @Slot(str, result=bool)
+    def export_config(self, path: str) -> bool:
+        """Atomically export the selected target's effective fork config as JSON."""
+        temporary_path = ""
+        try:
+            destination = os.path.abspath(os.path.expanduser(path.strip()))
+            if not path.strip():
+                raise ValueError("Choose a destination file for the config export.")
+            payload = build_target_config_export(self._target, self._config)
+            destination_directory = os.path.dirname(destination)
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=destination_directory,
+                prefix=".rms-retarget-",
+                delete=False,
+            ) as temporary_file:
+                temporary_path = temporary_file.name
+                json.dump(payload, temporary_file, indent=2, ensure_ascii=False, allow_nan=False)
+                temporary_file.write("\n")
+            os.replace(temporary_path, destination)
+        except (OSError, TypeError, ValueError) as error:
+            if temporary_path:
+                try:
+                    os.unlink(temporary_path)
+                except OSError:
+                    pass
+            self._error = str(error).splitlines()[0] or "Could not export target config."
+            self._set_status("failed")
+            self.errorChanged.emit()
+            return False
+        self._error = ""
+        self.errorChanged.emit()
+        return True
 
     @Slot()
     def retarget_selected_clip(self) -> None:
@@ -203,7 +297,7 @@ class RetargetService(QObject):
             if not self._worker_started:
                 self._worker.start()
                 self._worker_started = True
-            self._worker.load_catalog()
+            self._worker.load_catalog(self._robot_package_paths)
         except Exception as error:  # noqa: BLE001 - catalog failures are user-visible.
             self._error = str(error).splitlines()[0] or "Could not load robot targets."
             self._set_status("failed")
@@ -212,6 +306,28 @@ class RetargetService(QObject):
         self._catalog_loading = True
         self._set_status("loading_targets")
         self._timer.start()
+
+    def set_robot_packages(self, package_paths: Sequence[str | Path]) -> None:
+        """Replace project-scoped robot packages and reload them in a fresh worker."""
+        normalized = tuple(
+            dict.fromkeys(
+                str(Path(path).expanduser().resolve(strict=False)) for path in package_paths
+            )
+        )
+        if normalized == self._robot_package_paths:
+            return
+        self._robot_package_paths = normalized
+        self.shutdown()
+        self._target_names = ()
+        self._target_defaults = {}
+        self._config = {}
+        if self._current_result is not None:
+            self._current_result = None
+            self.resultChanged.emit()
+        self._error = ""
+        self.errorChanged.emit()
+        self.stateChanged.emit()
+        self.refresh_targets()
 
     @Slot(bool)
     def set_live_fit(self, enabled: bool) -> None:
@@ -224,6 +340,9 @@ class RetargetService(QObject):
     @Slot(str, "QVariant")
     def set_config_value(self, path: str, value: object) -> None:
         """Set a supported dotted config key without mutating fork-owned data."""
+        to_variant = getattr(value, "toVariant", None)
+        if callable(to_variant):
+            value = to_variant()
         normalized = path.strip()
         if "." not in normalized:
             normalized = f"retargeter.{normalized}"
@@ -273,7 +392,13 @@ class RetargetService(QObject):
                 self.errorChanged.emit()
             self._worker = None
         self._worker_started = False
+        self._catalog_loading = False
         self._active_request_id = None
+        self._active_request = None
+        self._inflight_request_id = None
+        self._inflight_request = None
+        self._pending_request = None
+        self._pending_clip_request = None
         self._active_operation = ""
         self._busy = False
         self._set_status("idle" if self._available else "unavailable")
@@ -309,6 +434,22 @@ class RetargetService(QObject):
             self._set_status("unavailable")
             self.errorChanged.emit()
             return
+        if self._inflight_request_id is not None:
+            if request.operation == "retarget_clip":
+                self._pending_clip_request = request
+            else:
+                self._pending_request = request
+            self._active_request = request
+            self._active_request_id = request.request_id
+            self._active_operation = request.operation
+            self._busy = True
+            self._error = ""
+            self._set_status("running")
+            self.errorChanged.emit()
+            return
+        self._dispatch(request)
+
+    def _dispatch(self, request: RetargetRequest) -> None:
         try:
             if self._worker is None:
                 self._worker = self._worker_factory()
@@ -318,7 +459,18 @@ class RetargetService(QObject):
                 self._worker_started = True
             self._worker.submit(request)
         except Exception as error:  # noqa: BLE001 - worker startup/IPC errors are user-facing.
+            worker = self._worker
+            if worker is not None:
+                try:
+                    worker.stop(timeout_seconds=0.0)
+                except Exception:
+                    logger.exception("Could not stop failed retarget worker")
+            self._worker = None
+            self._worker_started = False
             self._active_request_id = None
+            self._active_request = None
+            self._inflight_request_id = None
+            self._inflight_request = None
             self._active_operation = ""
             self._busy = False
             self._error = str(error).splitlines()[0] or "Could not start retarget worker."
@@ -326,7 +478,10 @@ class RetargetService(QObject):
             self.errorChanged.emit()
             return
         self._active_request_id = request.request_id
+        self._active_request = request
         self._active_operation = request.operation
+        self._inflight_request_id = request.request_id
+        self._inflight_request = request
         self._busy = True
         self._error = ""
         self._set_status("running")
@@ -345,6 +500,11 @@ class RetargetService(QObject):
             self._worker_started = False
             self._catalog_loading = False
             self._active_request_id = None
+            self._active_request = None
+            self._inflight_request_id = None
+            self._inflight_request = None
+            self._pending_request = None
+            self._pending_clip_request = None
             self._active_operation = ""
             self._busy = False
             self._error = str(error).splitlines()[0] or "Retarget worker communication failed."
@@ -354,7 +514,7 @@ class RetargetService(QObject):
         for message in messages:
             if isinstance(message, RetargetCatalog):
                 self._catalog_loading = False
-                if message.error or not message.targets:
+                if not message.targets:
                     self._error = message.error or "No configured SOMA robot targets were found."
                     self._set_status("failed")
                     self.errorChanged.emit()
@@ -376,54 +536,120 @@ class RetargetService(QObject):
                     self._target, self._target_defaults[self._target]
                 )
                 self._configuration_changed()
-                self._error = ""
+                self._error = message.error
                 self.errorChanged.emit()
                 self._set_status("idle")
                 continue
-            if message.request_id != self._active_request_id:
+            if message.request_id != self._inflight_request_id:
                 continue
-            if message.config_revision != self._config_revision:
-                continue
-            if isinstance(message, RetargetResult):
-                if self._edit_state is None:
-                    continue
-                if message.motion_path != self._motion_path or message.clip_id not in {
-                    clip.clip_id for clip in self._edit_state.clips
-                }:
-                    continue
-            self._active_request_id = None
-            self._active_operation = ""
-            self._busy = False
-            if isinstance(message, RetargetFailure):
-                self._error = message.message
-                self._set_status("failed")
-                self.errorChanged.emit()
-                if "exited unexpectedly" in message.message:
-                    self._worker.stop(timeout_seconds=0.0)
-                    self._worker = None
-                    self._worker_started = False
+            inflight_request = self._inflight_request
+            self._inflight_request_id = None
+            self._inflight_request = None
+            is_latest = (
+                message.request_id == self._active_request_id
+                and message.config_revision == self._config_revision
+                and self._active_request is not None
+                and self._active_request.target == self._target
+            )
+            is_current = is_latest
+            if inflight_request is not None and inflight_request.operation == "retarget_clip":
+                is_current = (
+                    message.config_revision == self._config_revision
+                    and inflight_request.target == self._target
+                    and self._edit_state is not None
+                    and inflight_request.motion_path == self._motion_path
+                    and inflight_request.clip_id == self._edit_state.selected_clip_id
+                    and inflight_request.clip_id
+                    in {clip.clip_id for clip in self._edit_state.clips}
+                )
+            if is_current and isinstance(message, RetargetResult):
+                if inflight_request is None:
+                    is_current = False
+                elif inflight_request.operation == "fit_frame":
+                    try:
+                        location = location_for_playhead(self._sequence, self._global_frame)
+                    except (TypeError, ValueError):
+                        is_current = False
+                    else:
+                        is_current = (
+                            is_current
+                            and self._edit_state is not None
+                            and message.motion_path == self._motion_path
+                            and message.clip_id == location.clip_id
+                            and message.source_frame_indices == (location.source_frame,)
+                            and message.timeline_frame_indices == (location.sequence_frame,)
+                        )
+                else:
+                    is_current = (
+                        is_current
+                        and message.motion_path == self._motion_path
+                        and message.clip_id == inflight_request.clip_id
+                    )
+            if isinstance(message, RetargetFailure) and "exited unexpectedly" in message.message:
+                worker = self._worker
+                if worker is not None:
+                    worker.stop(timeout_seconds=0.0)
+                self._worker = None
+                self._worker_started = False
+            if is_current:
+                completed_operation = inflight_request.operation if inflight_request else ""
+                if is_latest:
+                    self._active_request_id = None
+                    self._active_request = None
+                    self._active_operation = ""
+                    self._busy = False
+                if isinstance(message, RetargetFailure):
+                    self._error = message.message
+                    self._set_status("failed")
+                    self.errorChanged.emit()
+                else:
+                    self._current_result = message
+                    self._current_result_operation = completed_operation
+                    self._error = ""
+                    self.resultChanged.emit()
+                    self.errorChanged.emit()
+                    self._set_status("succeeded")
+            if self._pending_clip_request is not None:
+                pending = self._pending_clip_request
+                self._pending_clip_request = None
             else:
-                self._current_result = message
-                self._error = ""
-                self.resultChanged.emit()
-                self.errorChanged.emit()
-                self._set_status("succeeded")
-        if not self._busy:
+                pending = self._pending_request
+                self._pending_request = None
+            if pending is not None:
+                self._active_request = pending
+                self._active_request_id = pending.request_id
+                self._active_operation = pending.operation
+                self._dispatch(pending)
+            elif is_current:
+                self._active_request_id = None
+                self._active_request = None
+                self._active_operation = ""
+                self._busy = False
+            elif not is_current:
+                self._active_request_id = None
+                self._active_request = None
+                self._active_operation = ""
+                self._busy = False
+                self._set_status("idle" if self._available else "unavailable")
+        if not self._busy and not self._catalog_loading:
             self._timer.stop()
 
     def _invalidate_active(self) -> None:
+        self._pending_request = None
         self._active_request_id = None
+        self._active_request = None
         self._active_operation = ""
+        self._busy = self._inflight_request_id is not None
         if self._busy:
-            self._busy = False
+            self._set_status("running")
+        else:
             self._set_status("idle" if self._available else "unavailable")
 
     def _configuration_changed(self) -> None:
         self._config_revision += 1
         self._invalidate_active()
         self.stateChanged.emit()
-        if self._live_fit:
-            self._live_timer.start()
+        self.schedule_current_frame_fit()
 
     def _fail_without_request(self, message: str) -> None:
         self._error = message
@@ -434,6 +660,26 @@ class RetargetService(QObject):
     def _set_status(self, status: str) -> None:
         self._status = status
         self.stateChanged.emit()
+
+    def _preview_is_stale(self) -> bool:
+        result = self._current_result
+        if result is None:
+            return False
+        if (
+            result.config_revision != self._config_revision
+            or result.motion_path != self._motion_path
+            or self._edit_state is None
+        ):
+            return True
+        if self._current_result_operation != "fit_frame":
+            return False
+        try:
+            location = location_for_playhead(self._sequence, self._global_frame)
+        except (TypeError, ValueError):
+            return True
+        return result.source_frame_indices != (
+            location.source_frame,
+        ) or result.timeline_frame_indices != (location.sequence_frame,)
 
 
 __all__ = ["RetargetService"]

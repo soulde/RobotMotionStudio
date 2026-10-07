@@ -94,6 +94,26 @@ class CatalogAdapter(FakeAdapter):
         )
 
 
+class ProjectPackageCatalogAdapter(CatalogAdapter):
+    def configure_robot_packages(self, package_paths: tuple[str, ...]) -> None:
+        self.package_paths = package_paths
+
+    def list_targets(self) -> RetargetCatalog:
+        return RetargetCatalog(
+            (
+                RetargetTargetConfig(
+                    "unitree_g1",
+                    {"project_packages": list(getattr(self, "package_paths", ()))},
+                    {"human_scale_ratio": 1.0},
+                ),
+            )
+        )
+
+
+def project_package_catalog_adapter_factory() -> ProjectPackageCatalogAdapter:
+    return ProjectPackageCatalogAdapter()
+
+
 def catalog_adapter_factory() -> CatalogAdapter:
     return CatalogAdapter()
 
@@ -150,6 +170,20 @@ def test_worker_fetches_target_catalog_inside_spawned_process() -> None:
     assert isinstance(messages[0], RetargetCatalog)
     assert messages[0].targets[0].name == "unitree_g1"
     assert messages[0].targets[0].retargeter_config["ik_iterations"] == 24
+
+
+def test_worker_passes_project_robot_subpackage_paths_to_adapter(tmp_path) -> None:
+    worker = RetargetWorker(project_package_catalog_adapter_factory)
+    worker.start()
+    try:
+        worker.load_catalog((str(tmp_path / "soma-chocolate"),))
+        messages = _wait_for_message(worker)
+    finally:
+        worker.stop()
+
+    assert messages[0].targets[0].retargeter_config["project_packages"] == [
+        str(tmp_path / "soma-chocolate")
+    ]
 
 
 def test_worker_exit_while_processing_fails_pending_request() -> None:

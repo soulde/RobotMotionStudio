@@ -45,7 +45,14 @@ def _project(dataset_root: Path, *, dirty: bool = True) -> RMSProject:
 
 
 def test_project_round_trip_restores_multiple_motion_states_and_selection(tmp_path) -> None:
-    original = _project(tmp_path / "dataset")
+    original = RMSProject(
+        dataset_root=tmp_path / "dataset",
+        motions=_project(tmp_path / "dataset").motions,
+        active_motion="walk/forward.bvh",
+        active_clip="clip-1",
+        robot_package_paths=(tmp_path / "soma-chocolate",),
+        dirty=True,
+    )
     path = tmp_path / "session.rmsproj"
 
     saved = save_project(original, path)
@@ -57,6 +64,7 @@ def test_project_round_trip_restores_multiple_motion_states_and_selection(tmp_pa
     assert loaded.motions == original.motions
     assert loaded.active_motion == "walk/forward.bvh"
     assert loaded.active_clip == "clip-1"
+    assert loaded.robot_package_paths == ((tmp_path / "soma-chocolate").resolve(),)
     assert not loaded.dirty
 
 
@@ -66,8 +74,9 @@ def test_project_serializes_only_explicitly_edited_motion_entries(tmp_path) -> N
 
     document = json.loads(path.read_text(encoding="utf-8"))
 
-    assert document["format_version"] == 2
+    assert document["format_version"] == 3
     assert document["dataset_root"] == str((tmp_path / "dataset").resolve())
+    assert document["robot_package_paths"] == []
     assert set(document["motions"]) == {"walk/forward.bvh", "run/sprint.bvh"}
     motion = document["motions"]["walk/forward.bvh"]
     assert "active_segment" not in document
@@ -96,11 +105,20 @@ def test_project_rejects_v1_without_migration(tmp_path) -> None:
         load_project(path)
 
 
+def test_project_rejects_previous_development_format_without_migration(tmp_path) -> None:
+    path = tmp_path / "v2.rmsproj"
+    path.write_text(json.dumps({"format_version": 2}), encoding="utf-8")
+
+    with pytest.raises(ProjectFileError, match="version"):
+        load_project(path)
+
+
 @pytest.mark.parametrize("tags", [[2, 2], [0], [8], [True], ["3"]])
 def test_project_rejects_malformed_clip_tags(tmp_path, tags) -> None:
     path = tmp_path / "bad.rmsproj"
     document = {
-        "format_version": 2,
+        "format_version": 3,
+        "robot_package_paths": [],
         "dataset_root": str(tmp_path / "dataset"),
         "motions": {
             "walk.bvh": {
@@ -120,7 +138,8 @@ def test_project_rejects_malformed_clip_tags(tmp_path, tags) -> None:
 def test_project_rejects_clip_missing_required_tags_field(tmp_path) -> None:
     path = tmp_path / "bad.rmsproj"
     document = {
-        "format_version": 2,
+        "format_version": 3,
+        "robot_package_paths": [],
         "dataset_root": str(tmp_path / "dataset"),
         "motions": {
             "walk.bvh": {
@@ -141,7 +160,8 @@ def test_project_rejects_clip_missing_required_tags_field(tmp_path) -> None:
 def test_project_rejects_non_relative_posix_motion_keys(tmp_path, motion_key: str) -> None:
     path = tmp_path / "bad.rmsproj"
     document = {
-        "format_version": 2,
+        "format_version": 3,
+        "robot_package_paths": [],
         "dataset_root": str(tmp_path / "dataset"),
         "motions": {motion_key: {}},
     }
@@ -154,7 +174,8 @@ def test_project_rejects_non_relative_posix_motion_keys(tmp_path, motion_key: st
 def test_project_rejects_ranges_past_source_frame_count(tmp_path) -> None:
     path = tmp_path / "bad.rmsproj"
     document = {
-        "format_version": 2,
+        "format_version": 3,
+        "robot_package_paths": [],
         "dataset_root": str(tmp_path / "dataset"),
         "motions": {
             "walk.bvh": {
@@ -176,7 +197,14 @@ def test_project_rejects_ranges_past_source_frame_count(tmp_path) -> None:
 def test_project_rejects_a_relative_dataset_root(tmp_path) -> None:
     path = tmp_path / "bad.rmsproj"
     path.write_text(
-        json.dumps({"format_version": 2, "dataset_root": "relative/dataset", "motions": {}}),
+        json.dumps(
+            {
+                "format_version": 3,
+                "dataset_root": "relative/dataset",
+                "robot_package_paths": [],
+                "motions": {},
+            }
+        ),
         encoding="utf-8",
     )
 

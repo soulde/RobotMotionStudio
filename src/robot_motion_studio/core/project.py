@@ -12,7 +12,7 @@ from types import MappingProxyType
 
 from robot_motion_studio.core.editing import Clip, MotionEditState, SourceFrameRange
 
-_FORMAT_VERSION = 2
+_FORMAT_VERSION = 3
 
 
 class ProjectFileError(ValueError):
@@ -21,12 +21,13 @@ class ProjectFileError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class RMSProject:
-    """One dataset reference and its sparse per-motion edit states."""
+    """One dataset reference, edits, and project-local robot package paths."""
 
     dataset_root: Path
     motions: Mapping[str, MotionEditState] = field(default_factory=dict)
     active_motion: str | None = None
     active_clip: str | None = None
+    robot_package_paths: tuple[Path, ...] = ()
     project_path: Path | None = None
     dirty: bool = False
 
@@ -35,6 +36,13 @@ class RMSProject:
         if not dataset_root.is_absolute():
             raise ValueError("dataset_root must be absolute")
         object.__setattr__(self, "dataset_root", dataset_root.resolve(strict=False))
+        package_paths = tuple(Path(path).expanduser() for path in self.robot_package_paths)
+        if any(not path.is_absolute() for path in package_paths):
+            raise ValueError("robot package paths must be absolute")
+        resolved_paths = tuple(path.resolve(strict=False) for path in package_paths)
+        if len(set(resolved_paths)) != len(resolved_paths):
+            raise ValueError("robot package paths must be unique")
+        object.__setattr__(self, "robot_package_paths", resolved_paths)
         motions = dict(self.motions)
         for motion_key, state in motions.items():
             _validate_motion_key(motion_key)
@@ -51,7 +59,7 @@ class RMSProject:
 
 
 def load_project(path: Path) -> RMSProject:
-    """Read and validate a version 2 ``.rmsproj`` document."""
+    """Read and validate a version 3 ``.rmsproj`` document."""
     project_path = Path(path).expanduser().resolve(strict=False)
     try:
         with project_path.open("r", encoding="utf-8") as project_file:
@@ -65,6 +73,12 @@ def load_project(path: Path) -> RMSProject:
         dataset_value = document["dataset_root"]
         if not isinstance(dataset_value, str) or not Path(dataset_value).is_absolute():
             raise ProjectFileError("dataset_root must be an absolute path")
+        package_paths_value = document["robot_package_paths"]
+        if not isinstance(package_paths_value, list) or any(
+            not isinstance(item, str) or not Path(item).is_absolute()
+            for item in package_paths_value
+        ):
+            raise ProjectFileError("robot_package_paths must be an array of absolute paths")
         motions_value = document["motions"]
         if not isinstance(motions_value, dict):
             raise ProjectFileError("motions must be a JSON object")
@@ -80,6 +94,7 @@ def load_project(path: Path) -> RMSProject:
             raise ProjectFileError("active_clip must be a string or null")
         return RMSProject(
             dataset_root=Path(dataset_value),
+            robot_package_paths=tuple(Path(item) for item in package_paths_value),
             motions=motions,
             active_motion=active_motion,
             active_clip=active_clip,
@@ -121,6 +136,7 @@ def _project_document(project: RMSProject) -> dict[str, object]:
     return {
         "format_version": _FORMAT_VERSION,
         "dataset_root": str(project.dataset_root),
+        "robot_package_paths": [str(path) for path in project.robot_package_paths],
         "active_motion": project.active_motion,
         "active_clip": project.active_clip,
         "motions": {

@@ -40,6 +40,9 @@ def _worker_main(
             try:
                 if adapter is None:
                     adapter = adapter_factory()
+                configure_packages = getattr(adapter, "configure_robot_packages", None)
+                if callable(configure_packages):
+                    configure_packages(tuple(request or ()))
                 catalog = adapter.list_targets()
                 if not isinstance(catalog, RetargetCatalog):
                     raise TypeError("adapter returned an invalid target catalog")
@@ -108,14 +111,14 @@ class RetargetWorker:
             self._pending_requests.pop(request.request_id, None)
             raise
 
-    def load_catalog(self) -> None:
+    def load_catalog(self, package_paths: tuple[str, ...] = ()) -> None:
         """Ask the child to query fork-owned SOMA targets and config defaults."""
         if self._process is None or not self._process.is_alive() or self._commands is None:
             raise RuntimeError("retarget worker is not running")
         if self._catalog_pending:
             return
         self._catalog_pending = True
-        self._commands.put(("catalog", None))
+        self._commands.put(("catalog", tuple(package_paths)))
 
     def poll(self) -> list[WorkerMessage]:
         """Return all currently available messages without waiting for the child."""

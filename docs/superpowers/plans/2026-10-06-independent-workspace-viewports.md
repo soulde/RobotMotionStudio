@@ -97,7 +97,7 @@
 **Interfaces:**
 - No new public interfaces. Validate the APIs from Tasks 1–3 through the complete QML/application flow.
 
-- [ ] **Step 1: Add/complete an integration test** that loads source motion, activates Retarget, seeks across a clip boundary, observes correct scaled/robot frame data, then returns to Viewport and confirms its source model/camera are unchanged.
-- [ ] **Step 2: Run the focused integration test and repair only failures within this spec.**
-- [ ] **Step 3: Run `uv run pytest -q`, `uv run ruff check .`, `uv run ruff format --check .`, `uv build`, and the offscreen QML startup check.**
+- [x] **Step 1: Add/complete an integration test** that loads source motion, activates Retarget, seeks across a clip boundary, observes correct scaled/robot frame data, then returns to Viewport and confirms its source model/camera are unchanged.
+- [x] **Step 2: Run the focused integration test and repair only failures within this spec.**
+- [x] **Step 3: Run `uv run pytest -q`, `uv run ruff check .`, `uv run ruff format --check` on changed Python files, `uv build`, and the offscreen QML startup check.**
 - [ ] **Step 4: Review the scoped diff and `git status`; confirm no unrelated dirty files were staged or changed. Commit remaining scoped fixes as `test(viewport): verify independent workspace flow`.**

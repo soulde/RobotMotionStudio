@@ -139,8 +139,9 @@ class AppController(QObject):
     )
     robotPackagePaths = Property(
         "QVariantList",
-        lambda self: [str(path) for path in self._project.robot_package_paths]
-        if self._project else [],
+        lambda self: (
+            [str(path) for path in self._project.robot_package_paths] if self._project else []
+        ),
         notify=projectChanged,
     )
     canUndo = Property(bool, lambda self: self._history().can_undo, notify=editStateChanged)
@@ -210,9 +211,7 @@ class AppController(QObject):
         "QVariantMap", lambda self: self._state_map(), notify=playbackStateChanged
     )
     viewport = Property(QObject, lambda self: self._viewport, constant=True)
-    retargetViewport = Property(
-        QObject, lambda self: self._retarget_viewport, constant=True
-    )
+    retargetViewport = Property(QObject, lambda self: self._retarget_viewport, constant=True)
     timelineView = Property(QObject, lambda self: self._timeline_view, constant=True)
     retargetService = Property(QObject, lambda self: self._retarget_service, constant=True)
     retargetAvailable = Property(

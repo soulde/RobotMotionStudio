@@ -298,6 +298,62 @@ def test_sequence_playback_maps_across_clips_without_changing_selection(tmp_path
     assert exported_text.endswith("2 0 0 0 0 0\n")
 
 
+def test_retarget_view_tracks_frame_across_clip_boundary_and_keeps_source_view_independent(
+    tmp_path, monkeypatch
+) -> None:
+    from robot_motion_studio.app import retarget_service
+
+    monkeypatch.setattr(retarget_service, "find_spec", lambda _name: None)
+    root = tmp_path / "dataset"
+    _write_motion(root / "walk.bvh")
+    controller = AppController()
+    scanned = QSignalSpy(controller.datasetScanned)
+    controller.new_project(str(root))
+    assert scanned.wait(5000)
+    loaded = QSignalSpy(controller.motionLoaded)
+    controller.load_motion(0)
+    assert loaded.wait(5000)
+    controller._active_edit_state = MotionEditState(
+        source_frame_count=3,
+        fps=10,
+        clips=(
+            Clip("first", (SourceFrameRange(0, 2),)),
+            Clip("second", (SourceFrameRange(2, 3),)),
+        ),
+        selected_clip_id="first",
+    )
+    controller._install_timeline()
+    controller.set_retarget_workspace_active(True)
+    result = RetargetResult(
+        request_id=2,
+        config_revision=0,
+        motion_path=str(root / "walk.bvh"),
+        clip_id="comparison",
+        source_frame_indices=(0, 1, 2),
+        timeline_frame_indices=(0, 1, 2),
+        joint_names=("base",),
+        parent_indices=(-1,),
+        joint_values=np.zeros((3, 1, 7)),
+        joint_positions=np.array([[[100, 0, 0]], [[101, 0, 0]], [[102, 0, 0]]], dtype=float),
+        sample_rate=10.0,
+    )
+    controller._retarget_service._current_result = result
+    controller._refresh_retarget_viewport()
+
+    controller.seek_frame(1)
+    assert controller.playheadClipId == "first"
+    assert controller.retargetViewport.robotLayer.jointPositions == [[101.0, 0.0, 0.0]]
+    controller.seek_frame(2)
+    assert controller.playheadClipId == "second"
+    assert controller.viewport.jointPositions[0] == [2.0, 0.0, 0.0]
+    assert controller.retargetViewport.robotLayer.jointPositions == [[102.0, 0.0, 0.0]]
+
+    controller.set_retarget_workspace_active(False)
+    assert controller.viewport.jointPositions[0] == [2.0, 0.0, 0.0]
+    assert controller.retargetViewport.robotLayer.jointPositions == [[102.0, 0.0, 0.0]]
+    controller.shutdown()
+
+
 def test_tag_navigation_and_range_follow_the_playhead_clip(tmp_path) -> None:
     root = tmp_path / "dataset"
     _write_motion(root / "walk.bvh")

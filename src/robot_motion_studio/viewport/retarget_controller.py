@@ -36,7 +36,9 @@ class RetargetViewportController(QObject):
     viewMode = Property(str, lambda self: "retarget", constant=True)
     hasScaledLayer = Property(bool, lambda self: self._scaled_layer.available, notify=frameChanged)
     hasRobotLayer = Property(bool, lambda self: self._robot_layer.available, notify=frameChanged)
-    visibleLayers = Property("QVariantList", lambda self: self._visible_layers(), notify=frameChanged)
+    visibleLayers = Property(
+        "QVariantList", lambda self: self._visible_layers(), notify=frameChanged
+    )
     correspondences = Property(
         "QVariantList", lambda self: self._correspondences, notify=frameChanged
     )

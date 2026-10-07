@@ -15,6 +15,12 @@ Item {
     property bool saveBeforePendingAction: false
     signal closeConfirmed()
 
+    function localFilePath(urlValue) {
+        var value = String(urlValue)
+        var match = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(value)
+        return match ? decodeURIComponent(match[1]) : value
+    }
+
     function requestProjectAction(action, target) {
         pendingAction = action
         pendingTarget = target
@@ -240,14 +246,14 @@ Item {
     FolderDialog {
         id: newDatasetDialog
         title: "Choose Dataset for New Project"
-        onAccepted: root.requestProjectAction("new", selectedFolder.toLocalFile())
+        onAccepted: root.requestProjectAction("new", root.localFilePath(selectedFolder))
     }
 
     FolderDialog {
         id: relinkDatasetDialog
         title: "Locate Project Dataset"
         onAccepted: root.controller.open_project(
-            root.relinkProjectPath, selectedFolder.toLocalFile()
+            root.relinkProjectPath, root.localFilePath(selectedFolder)
         )
     }
 
@@ -256,7 +262,7 @@ Item {
         title: "Open RMS Project"
         fileMode: FileDialog.OpenFile
         nameFilters: ["RMS Project (*.rmsproj)"]
-        onAccepted: root.requestProjectAction("open", selectedFile.toLocalFile())
+        onAccepted: root.requestProjectAction("open", root.localFilePath(selectedFile))
     }
 
     FileDialog {
@@ -266,7 +272,7 @@ Item {
         nameFilters: ["RMS Project (*.rmsproj)"]
         defaultSuffix: "rmsproj"
         onAccepted: {
-            if (root.controller.save_project_as(selectedFile.toLocalFile())
+            if (root.controller.save_project_as(root.localFilePath(selectedFile))
                     && root.saveBeforePendingAction) {
                 root.saveBeforePendingAction = false
                 root.performPendingAction()
@@ -282,7 +288,7 @@ Item {
         fileMode: FileDialog.SaveFile
         nameFilters: ["BVH Motion (*.bvh)"]
         defaultSuffix: "bvh"
-        onAccepted: root.controller.export_clip(selectedFile.toLocalFile())
+        onAccepted: root.controller.export_clip(root.localFilePath(selectedFile))
     }
 
     Dialog {

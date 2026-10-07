@@ -306,6 +306,29 @@ def test_worker_poll_error_clears_catalog_loading_state() -> None:
     assert service.status == "failed"
 
 
+def test_clip_result_is_discarded_when_same_clip_ranges_change_in_flight() -> None:
+    service, worker = _service()
+    service.retarget_selected_clip()
+    old_request = worker.requests[-1]
+    edited_state = MotionEditState(
+        source_frame_count=12,
+        fps=30.0,
+        clips=(
+            Clip("clip-a", (SourceFrameRange(5, 7),)),
+            Clip("clip-b", (SourceFrameRange(4, 7),)),
+        ),
+        selected_clip_id="clip-a",
+    )
+    service.set_context("/data/walk.bvh", edited_state, TimelineSequence(edited_state.clips), 0)
+
+    worker.messages.append(_result(old_request))
+    service._poll_worker()
+
+    assert service.currentResult is None
+
+    service.shutdown()
+
+
 def test_live_fit_debounces_burst_of_config_changes() -> None:
     from PySide6.QtTest import QTest
 
@@ -398,6 +421,124 @@ def test_unexpected_worker_exit_restarts_before_dispatching_latest_pending_fit()
     assert first_worker.stopped
     assert recovered_worker.started
     assert recovered_worker.requests[-1].source_frame_indices == (4,)
+    service.shutdown()
+
+
+def test_recovered_worker_loads_project_robot_packages_before_pending_fit(tmp_path) -> None:
+    from PySide6.QtTest import QTest
+
+    first_worker = FakeWorker()
+    recovered_worker = FakeWorker()
+    service, _ = _service(worker=first_worker)
+    package_path = str((tmp_path / "soma-dr02").resolve())
+    service.set_robot_packages((package_path,))
+    first_worker.messages.append(
+        RetargetCatalog((RetargetTargetConfig("unitree_g1", {"ik_iterations": 24}, {}),))
+    )
+    service._poll_worker()
+
+    service.set_workspace_active(True)
+    QTest.qWait(110)
+    first_request = first_worker.requests[-1]
+    service.set_context("/data/walk.bvh", _state(), TimelineSequence(_state().clips), 4)
+    QTest.qWait(110)
+    service._worker_factory = lambda: recovered_worker
+    first_worker.messages.append(
+        RetargetFailure(
+            first_request.request_id,
+            first_request.config_revision,
+            "worker exited unexpectedly",
+        )
+    )
+    service._poll_worker()
+
+    assert recovered_worker.catalog_requested
+    assert recovered_worker.catalog_package_paths == (package_path,)
+    assert recovered_worker.requests == []
+
+    recovered_worker.messages.append(
+        RetargetCatalog((RetargetTargetConfig("unitree_g1", {"ik_iterations": 24}, {}),))
+    )
+    service._poll_worker()
+
+    assert recovered_worker.requests
+    assert recovered_worker.requests[-1].source_frame_indices == (4,)
+    service.shutdown()
+
+
+def test_user_retry_after_worker_crash_loads_project_robot_packages(tmp_path) -> None:
+    first_worker = FakeWorker()
+    recovered_worker = FakeWorker()
+    service, _ = _service(worker=first_worker)
+    package_path = str((tmp_path / "soma-dr02").resolve())
+    service.set_robot_packages((package_path,))
+    first_worker.messages.append(
+        RetargetCatalog((RetargetTargetConfig("unitree_g1", {"ik_iterations": 24}, {}),))
+    )
+    service._poll_worker()
+    service.retarget_selected_clip()
+    failed_request = first_worker.requests[-1]
+    service._worker_factory = lambda: recovered_worker
+    first_worker.messages.append(
+        RetargetFailure(
+            failed_request.request_id,
+            failed_request.config_revision,
+            "worker exited unexpectedly",
+        )
+    )
+    service._poll_worker()
+
+    service.fit_current_frame()
+
+    assert recovered_worker.catalog_requested
+    assert recovered_worker.catalog_package_paths == (package_path,)
+    assert recovered_worker.requests == []
+
+    recovered_worker.messages.append(
+        RetargetCatalog((RetargetTargetConfig("unitree_g1", {"ik_iterations": 24}, {}),))
+    )
+    service._poll_worker()
+
+    assert recovered_worker.requests
+    assert recovered_worker.requests[-1].operation == "fit_frame"
+    service.shutdown()
+
+
+def test_leaving_workspace_cancels_fit_waiting_for_recovery_catalog(tmp_path) -> None:
+    from PySide6.QtTest import QTest
+
+    first_worker = FakeWorker()
+    recovered_worker = FakeWorker()
+    service, _ = _service(worker=first_worker)
+    package_path = str((tmp_path / "soma-dr02").resolve())
+    service.set_robot_packages((package_path,))
+    first_worker.messages.append(
+        RetargetCatalog((RetargetTargetConfig("unitree_g1", {"ik_iterations": 24}, {}),))
+    )
+    service._poll_worker()
+    service.set_workspace_active(True)
+    QTest.qWait(110)
+    first_request = first_worker.requests[-1]
+    service.set_context("/data/walk.bvh", _state(), TimelineSequence(_state().clips), 4)
+    QTest.qWait(110)
+    service._worker_factory = lambda: recovered_worker
+    first_worker.messages.append(
+        RetargetFailure(
+            first_request.request_id,
+            first_request.config_revision,
+            "worker exited unexpectedly",
+        )
+    )
+    service._poll_worker()
+    assert recovered_worker.catalog_requested
+
+    service.set_workspace_active(False)
+    recovered_worker.messages.append(
+        RetargetCatalog((RetargetTargetConfig("unitree_g1", {"ik_iterations": 24}, {}),))
+    )
+    service._poll_worker()
+
+    assert recovered_worker.requests == []
     service.shutdown()
 
 

@@ -82,9 +82,11 @@ class RetargetService(QObject):
         self._inflight_request: RetargetRequest | None = None
         self._pending_request: RetargetRequest | None = None
         self._pending_clip_request: RetargetRequest | None = None
+        self._request_after_catalog: RetargetRequest | None = None
         self._active_operation = ""
         self._worker: object | None = None
         self._worker_started = False
+        self._worker_packages_loaded = False
         self._busy = False
         self._status = "idle" if self._available else "unavailable"
         self._error = (
@@ -191,6 +193,11 @@ class RetargetService(QObject):
         if active:
             self.schedule_current_frame_fit()
         else:
+            if (
+                self._request_after_catalog is not None
+                and self._request_after_catalog.operation == "fit_frame"
+            ):
+                self._request_after_catalog = None
             self._invalidate_active()
         self.stateChanged.emit()
 
@@ -294,12 +301,17 @@ class RetargetService(QObject):
             if self._worker is None:
                 self._worker = self._worker_factory()
                 self._worker_started = False
+                self._worker_packages_loaded = False
             if not self._worker_started:
                 self._worker.start()
                 self._worker_started = True
+            if self._robot_package_paths:
+                self._worker_packages_loaded = False
             self._worker.load_catalog(self._robot_package_paths)
         except Exception as error:  # noqa: BLE001 - catalog failures are user-visible.
             self._error = str(error).splitlines()[0] or "Could not load robot targets."
+            self._request_after_catalog = None
+            self._busy = False
             self._set_status("failed")
             self.errorChanged.emit()
             return
@@ -392,6 +404,7 @@ class RetargetService(QObject):
                 self.errorChanged.emit()
             self._worker = None
         self._worker_started = False
+        self._worker_packages_loaded = False
         self._catalog_loading = False
         self._active_request_id = None
         self._active_request = None
@@ -399,6 +412,7 @@ class RetargetService(QObject):
         self._inflight_request = None
         self._pending_request = None
         self._pending_clip_request = None
+        self._request_after_catalog = None
         self._active_operation = ""
         self._busy = False
         self._set_status("idle" if self._available else "unavailable")
@@ -454,9 +468,26 @@ class RetargetService(QObject):
             if self._worker is None:
                 self._worker = self._worker_factory()
                 self._worker_started = False
+                self._worker_packages_loaded = False
             if not self._worker_started:
                 self._worker.start()
                 self._worker_started = True
+            if self._robot_package_paths and not self._worker_packages_loaded:
+                current_retry = self._request_after_catalog
+                if (
+                    current_retry is None
+                    or request.operation == "retarget_clip"
+                    or current_retry.operation != "retarget_clip"
+                ):
+                    self._request_after_catalog = request
+                if not self._catalog_loading:
+                    self._worker.load_catalog(self._robot_package_paths)
+                    self._catalog_loading = True
+                self._busy = False
+                self._set_status("loading_targets")
+                self._timer.start()
+                self.errorChanged.emit()
+                return
             self._worker.submit(request)
         except Exception as error:  # noqa: BLE001 - worker startup/IPC errors are user-facing.
             worker = self._worker
@@ -467,6 +498,9 @@ class RetargetService(QObject):
                     logger.exception("Could not stop failed retarget worker")
             self._worker = None
             self._worker_started = False
+            self._worker_packages_loaded = False
+            self._catalog_loading = False
+            self._request_after_catalog = None
             self._active_request_id = None
             self._active_request = None
             self._inflight_request_id = None
@@ -498,6 +532,7 @@ class RetargetService(QObject):
             self._timer.stop()
             self._worker = None
             self._worker_started = False
+            self._worker_packages_loaded = False
             self._catalog_loading = False
             self._active_request_id = None
             self._active_request = None
@@ -505,6 +540,7 @@ class RetargetService(QObject):
             self._inflight_request = None
             self._pending_request = None
             self._pending_clip_request = None
+            self._request_after_catalog = None
             self._active_operation = ""
             self._busy = False
             self._error = str(error).splitlines()[0] or "Retarget worker communication failed."
@@ -515,10 +551,14 @@ class RetargetService(QObject):
             if isinstance(message, RetargetCatalog):
                 self._catalog_loading = False
                 if not message.targets:
+                    self._worker_packages_loaded = False
                     self._error = message.error or "No configured SOMA robot targets were found."
+                    self._request_after_catalog = None
+                    self._busy = False
                     self._set_status("failed")
                     self.errorChanged.emit()
                     continue
+                self._worker_packages_loaded = True
                 self._target_defaults = {
                     target.name: {
                         "retargeter": copy.deepcopy(target.retargeter_config),
@@ -539,6 +579,18 @@ class RetargetService(QObject):
                 self._error = message.error
                 self.errorChanged.emit()
                 self._set_status("idle")
+                recovery_request = self._request_after_catalog
+                self._request_after_catalog = None
+                if recovery_request is not None:
+                    self._live_timer.stop()
+                    if recovery_request.operation == "retarget_clip":
+                        if (
+                            self._edit_state is not None
+                            and self._edit_state.selected_clip_id == recovery_request.clip_id
+                        ):
+                            self.retarget_selected_clip()
+                    else:
+                        self.fit_current_frame()
                 continue
             if message.request_id != self._inflight_request_id:
                 continue
@@ -553,14 +605,45 @@ class RetargetService(QObject):
             )
             is_current = is_latest
             if inflight_request is not None and inflight_request.operation == "retarget_clip":
+                try:
+                    current_clip_frames = (
+                        source_frames_for_clip(self._edit_state, inflight_request.clip_id)
+                        if self._edit_state is not None
+                        else ()
+                    )
+                    current_clip_start = (
+                        self._sequence.clip_start(inflight_request.clip_id)
+                        if self._sequence is not None
+                        else -1
+                    )
+                except (KeyError, TypeError, ValueError):
+                    current_clip_frames = ()
+                    current_clip_start = -1
+                current_timeline_frames = (
+                    tuple(
+                        range(
+                            current_clip_start,
+                            current_clip_start + len(current_clip_frames),
+                        )
+                    )
+                    if current_clip_start >= 0
+                    else ()
+                )
                 is_current = (
                     message.config_revision == self._config_revision
                     and inflight_request.target == self._target
                     and self._edit_state is not None
                     and inflight_request.motion_path == self._motion_path
                     and inflight_request.clip_id == self._edit_state.selected_clip_id
-                    and inflight_request.clip_id
-                    in {clip.clip_id for clip in self._edit_state.clips}
+                    and inflight_request.source_frame_indices == current_clip_frames
+                    and inflight_request.timeline_frame_indices == current_timeline_frames
+                    and (
+                        not isinstance(message, RetargetResult)
+                        or (
+                            message.source_frame_indices == current_clip_frames
+                            and message.timeline_frame_indices == current_timeline_frames
+                        )
+                    )
                 )
             if is_current and isinstance(message, RetargetResult):
                 if inflight_request is None:
@@ -591,6 +674,7 @@ class RetargetService(QObject):
                     worker.stop(timeout_seconds=0.0)
                 self._worker = None
                 self._worker_started = False
+                self._worker_packages_loaded = False
             if is_current:
                 completed_operation = inflight_request.operation if inflight_request else ""
                 if is_latest:

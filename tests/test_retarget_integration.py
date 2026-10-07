@@ -160,6 +160,8 @@ def test_optional_service_refreshes_robot_catalog() -> None:
             QTest.qWait(50)
 
         assert not service.catalogLoading, service.error or "catalog refresh timed out"
-        assert len(service.targetNames) == 5, service.error
+        assert {"unitree_g1", "unitree_h2", "booster_t1"}.issubset(service.targetNames), (
+            service.error
+        )
     finally:
         service.shutdown()

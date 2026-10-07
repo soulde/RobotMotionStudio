@@ -74,6 +74,7 @@ Item {
         if (sourceCanvas.item) sourceCanvas.item.requestPaint()
         if (scaledCanvas.item) scaledCanvas.item.requestPaint()
         if (robotCanvas.item) robotCanvas.item.requestPaint()
+        if (retargetMode) retargetOverlay.requestPaint()
     }
 
     function rotateVector(vector, quaternion) {

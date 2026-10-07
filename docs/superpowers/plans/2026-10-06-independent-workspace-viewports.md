@@ -86,7 +86,7 @@
 - [x] **Step 2: Run `uv run pytest tests/test_retarget_viewport.py tests/test_qml_ui_tuning.py -q` and confirm the new assertions fail on the shared-model bindings.**
 - [x] **Step 3: Rebind the Retarget viewport and inspector to `retargetViewport`; remove any source-view dependency on retarget mode while preserving the reusable renderer and its retarget-specific rendering path.**
 - [x] **Step 4: Run focused tests and an offscreen QML load; verify the selected correspondence and gizmo still update config and that source camera actions stay isolated.**
-- [ ] **Step 5: Commit as `fix(ui): bind workspaces to independent view models`.**
+- [x] **Step 5: Commit as `fix(ui): bind workspaces to independent view models`.**
 
 ### Task 4: Verify the complete workspace flow
 
@@ -100,4 +100,4 @@
 - [x] **Step 1: Add/complete an integration test** that loads source motion, activates Retarget, seeks across a clip boundary, observes correct scaled/robot frame data, then returns to Viewport and confirms its source model/camera are unchanged.
 - [x] **Step 2: Run the focused integration test and repair only failures within this spec.**
 - [x] **Step 3: Run `uv run pytest -q`, `uv run ruff check .`, `uv run ruff format --check` on changed Python files, `uv build`, and the offscreen QML startup check.**
-- [ ] **Step 4: Review the scoped diff and `git status`; confirm no unrelated dirty files were staged or changed. Commit remaining scoped fixes as `test(viewport): verify independent workspace flow`.**
+- [x] **Step 4: Review the scoped diff and `git status`; confirm no unrelated dirty files were staged or changed. Commit remaining scoped fixes as `test(viewport): verify independent workspace flow`.**

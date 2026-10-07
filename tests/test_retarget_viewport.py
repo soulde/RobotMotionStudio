@@ -428,3 +428,46 @@ print(json.dumps({"retargetLayers": viewport.visibleLayers}))
 
     assert result.returncode == 0, result.stderr
     assert result.stderr.strip() == "", result.stderr
+
+
+def test_retarget_overlay_repaints_when_camera_resets() -> None:
+    environment = os.environ.copy()
+    environment["QT_QPA_PLATFORM"] = "offscreen"
+    script = r"""
+from PySide6.QtCore import QObject
+from PySide6.QtWidgets import QApplication
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QSignalSpy, QTest
+import robot_motion_studio.app.retarget_service as retarget_service
+from robot_motion_studio.app.bootstrap import create_engine
+
+app = QApplication([])
+retarget_service.find_spec = lambda _name: None
+engine = create_engine()
+window = engine.rootObjects()[0]
+window.show()
+app.processEvents()
+window.findChild(QObject, "retargetWorkspaceTab").click()
+app.processEvents()
+view = window.findChild(QQuickItem, "retargetSkeletonViewport")
+overlay = view.findChild(QObject, "retargetManipulatorCanvas")
+assert overlay is not None and overlay.property("available")
+spy = QSignalSpy(overlay.painted)
+view.setProperty("cameraZoom", 1.5)
+view.resetCamera()
+QTest.qWait(50)
+assert spy.count() > 0, "camera reset did not repaint the retarget overlay"
+engine._app_controller.shutdown()
+print("retarget overlay repainted")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        check=False,
+        env=environment,
+        text=True,
+        timeout=15,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "retarget overlay repainted"

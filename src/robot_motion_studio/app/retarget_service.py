@@ -107,7 +107,8 @@ class RetargetService(QObject):
         self._live_timer = QTimer(self)
         self._live_timer.setSingleShot(True)
         self._live_timer.setInterval(75)
-        self._live_timer.timeout.connect(self.fit_current_frame)
+        self._scheduled_operation = "fit_frame"
+        self._live_timer.timeout.connect(self._run_scheduled_operation)
 
     available = Property(bool, lambda self: self._available, notify=stateChanged)
     busy = Property(bool, lambda self: self._busy, notify=stateChanged)
@@ -132,6 +133,7 @@ class RetargetService(QObject):
     configRevision = Property(int, lambda self: self._config_revision, notify=stateChanged)
     liveFit = Property(bool, lambda self: self._live_fit, notify=stateChanged)
     catalogLoading = Property(bool, lambda self: self._catalog_loading, notify=stateChanged)
+    activeOperation = Property(str, lambda self: self._active_operation, notify=stateChanged)
     active_request_id = Property(object, lambda self: self._active_request_id, notify=stateChanged)
 
     def set_context(
@@ -158,10 +160,16 @@ class RetargetService(QObject):
             if self._error:
                 self._error = ""
                 self.errorChanged.emit()
-        elif playhead_changed and self._active_operation == "fit_frame":
-            self._invalidate_active()
-        if (identity_changed or playhead_changed) and self._auto_fit_enabled():
-            self.schedule_current_frame_fit()
+        elif playhead_changed and self._active_operation in ("preview", "fit_frame"):
+            if not self._active_request_covers_playhead():
+                self._invalidate_active()
+        needs_preview = identity_changed or (
+            playhead_changed
+            and not self._result_covers_playhead(self._current_result)
+            and not self._active_request_covers_playhead()
+        )
+        if needs_preview and self._workspace_active:
+            self.schedule_current_preview()
 
     @Slot()
     def fit_current_frame(self) -> None:
@@ -182,20 +190,41 @@ class RetargetService(QObject):
         )
         self._submit(request)
 
+    @Slot()
+    def load_current_preview(self) -> None:
+        """Load scaled source FK and default robot FK without running IK."""
+        if self._sequence is None or self._edit_state is None:
+            self._fail_without_request("Load a motion before previewing the current frame.")
+            return
+        try:
+            location = location_for_playhead(self._sequence, self._global_frame)
+        except (TypeError, ValueError) as error:
+            self._fail_without_request(str(error))
+            return
+        source_frames = source_frames_for_clip(self._edit_state, location.clip_id)
+        timeline_start = self._sequence.clip_start(location.clip_id)
+        request = self._new_request(
+            operation="preview",
+            clip_id=location.clip_id,
+            source_frames=source_frames,
+            timeline_frames=tuple(range(timeline_start, timeline_start + len(source_frames))),
+        )
+        self._submit(request)
+
     @Slot(bool)
     def set_workspace_active(self, active: bool) -> None:
-        """Enable automatic current-frame fitting only while the Retarget workspace is active."""
+        """Load a lightweight skeleton preview while the Retarget workspace is active."""
         active = bool(active)
         if active == self._workspace_active:
             return
         self._workspace_active = active
         self._live_timer.stop()
         if active:
-            self.schedule_current_frame_fit()
+            self.schedule_current_preview()
         else:
             if (
                 self._request_after_catalog is not None
-                and self._request_after_catalog.operation == "fit_frame"
+                and self._request_after_catalog.operation in ("preview", "fit_frame")
             ):
                 self._request_after_catalog = None
             self._invalidate_active()
@@ -212,7 +241,27 @@ class RetargetService(QObject):
             self.refresh_targets()
             return
         if self._sequence is not None and self._edit_state is not None:
+            self._scheduled_operation = "fit_frame"
             self._live_timer.start()
+
+    @Slot()
+    def schedule_current_preview(self) -> None:
+        """Debounce the lightweight skeleton-only preview while the workspace is active."""
+        if not self._workspace_active or self._sequence is None or self._edit_state is None:
+            return
+        if not self._available:
+            return
+        if not self._target_names and not self._catalog_loading:
+            self.refresh_targets()
+            return
+        self._scheduled_operation = "preview"
+        self._live_timer.start()
+
+    def _run_scheduled_operation(self) -> None:
+        if self._scheduled_operation == "preview":
+            self.load_current_preview()
+        else:
+            self.fit_current_frame()
 
     def _auto_fit_enabled(self) -> bool:
         return self._workspace_active or self._live_fit
@@ -290,7 +339,7 @@ class RetargetService(QObject):
         defaults = self._target_defaults.get(target)
         if defaults is not None:
             self._config = self._preferences.effective_config(target, defaults)
-        self._configuration_changed()
+        self._configuration_changed(fit=False)
 
     @Slot()
     def refresh_targets(self) -> None:
@@ -346,6 +395,7 @@ class RetargetService(QObject):
         self._live_fit = bool(enabled)
         self._live_timer.stop()
         if self._live_fit and self._sequence is not None and self._edit_state is not None:
+            self._scheduled_operation = "fit_frame"
             self._live_timer.start()
         self.stateChanged.emit()
 
@@ -575,7 +625,7 @@ class RetargetService(QObject):
                 self._config = self._preferences.effective_config(
                     self._target, self._target_defaults[self._target]
                 )
-                self._configuration_changed()
+                self._configuration_changed(fit=False)
                 self._error = message.error
                 self.errorChanged.emit()
                 self._set_status("idle")
@@ -589,6 +639,8 @@ class RetargetService(QObject):
                             and self._edit_state.selected_clip_id == recovery_request.clip_id
                         ):
                             self.retarget_selected_clip()
+                    elif recovery_request.operation == "preview":
+                        self.load_current_preview()
                     else:
                         self.fit_current_frame()
                 continue
@@ -648,7 +700,7 @@ class RetargetService(QObject):
             if is_current and isinstance(message, RetargetResult):
                 if inflight_request is None:
                     is_current = False
-                elif inflight_request.operation == "fit_frame":
+                elif inflight_request.operation in ("preview", "fit_frame"):
                     try:
                         location = location_for_playhead(self._sequence, self._global_frame)
                     except (TypeError, ValueError):
@@ -659,8 +711,7 @@ class RetargetService(QObject):
                             and self._edit_state is not None
                             and message.motion_path == self._motion_path
                             and message.clip_id == location.clip_id
-                            and message.source_frame_indices == (location.source_frame,)
-                            and message.timeline_frame_indices == (location.sequence_frame,)
+                            and self._result_contains_location(message, location)
                         )
                 else:
                     is_current = (
@@ -729,11 +780,14 @@ class RetargetService(QObject):
         else:
             self._set_status("idle" if self._available else "unavailable")
 
-    def _configuration_changed(self) -> None:
+    def _configuration_changed(self, *, fit: bool = True) -> None:
         self._config_revision += 1
         self._invalidate_active()
         self.stateChanged.emit()
-        self.schedule_current_frame_fit()
+        if fit:
+            self.schedule_current_frame_fit()
+        else:
+            self.schedule_current_preview()
 
     def _fail_without_request(self, message: str) -> None:
         self._error = message
@@ -755,15 +809,57 @@ class RetargetService(QObject):
             or self._edit_state is None
         ):
             return True
-        if self._current_result_operation != "fit_frame":
+        if self._current_result_operation not in ("preview", "fit_frame"):
             return False
         try:
             location = location_for_playhead(self._sequence, self._global_frame)
         except (TypeError, ValueError):
             return True
-        return result.source_frame_indices != (
-            location.source_frame,
-        ) or result.timeline_frame_indices != (location.sequence_frame,)
+        return not self._result_contains_location(result, location)
+
+    def _active_request_covers_playhead(self) -> bool:
+        request = self._active_request
+        if request is None or request.operation != "preview" or self._sequence is None:
+            return False
+        try:
+            location = location_for_playhead(self._sequence, self._global_frame)
+        except (TypeError, ValueError):
+            return False
+        return (
+            request.motion_path == self._motion_path
+            and request.clip_id == location.clip_id
+            and any(
+                source_frame == location.source_frame
+                and timeline_frame == location.sequence_frame
+                for source_frame, timeline_frame in zip(
+                    request.source_frame_indices, request.timeline_frame_indices, strict=True
+                )
+            )
+        )
+
+    def _result_covers_playhead(self, result: RetargetResult | None) -> bool:
+        if result is None or self._sequence is None:
+            return False
+        try:
+            location = location_for_playhead(self._sequence, self._global_frame)
+        except (TypeError, ValueError):
+            return False
+        return (
+            result.config_revision == self._config_revision
+            and result.motion_path == self._motion_path
+            and result.clip_id == location.clip_id
+            and self._result_contains_location(result, location)
+        )
+
+    @staticmethod
+    def _result_contains_location(result: RetargetResult, location: object) -> bool:
+        return any(
+            source_frame == location.source_frame
+            and timeline_frame == location.sequence_frame
+            for source_frame, timeline_frame in zip(
+                result.source_frame_indices, result.timeline_frame_indices, strict=True
+            )
+        )
 
 
 __all__ = ["RetargetService"]

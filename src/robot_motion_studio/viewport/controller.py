@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
+
 import numpy as np
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
@@ -19,6 +21,7 @@ class SkeletonLayerView(QObject):
         self._motion: SkeletonMotion | None = None
         self._frame_index = -1
         self._timeline_to_frame: dict[int, int] = {}
+        self._timeline_frames: tuple[int, ...] = ()
         self._timeline_frame = -1
         self._scene_span = 1.0
         self._follow_root = False
@@ -55,6 +58,7 @@ class SkeletonLayerView(QObject):
         self._skeleton = skeleton
         self._motion = motion
         self._timeline_to_frame = {frame: index for index, frame in enumerate(timeline_frames)}
+        self._timeline_frames = tuple(timeline_frames)
         self._set_timeline_frame(self._timeline_frame)
         self._update_scene_span()
         self.frameChanged.emit()
@@ -64,6 +68,7 @@ class SkeletonLayerView(QObject):
         self._motion = None
         self._frame_index = -1
         self._timeline_to_frame = {}
+        self._timeline_frames = ()
         self._scene_span = 1.0
         self.frameChanged.emit()
 
@@ -77,7 +82,15 @@ class SkeletonLayerView(QObject):
 
     def _set_timeline_frame(self, frame: int) -> None:
         self._timeline_frame = frame
-        self._frame_index = self._timeline_to_frame.get(frame, -1)
+        frame_index = self._timeline_to_frame.get(frame)
+        if frame_index is None and self._timeline_frames:
+            insertion = bisect_left(self._timeline_frames, frame)
+            candidates = self._timeline_frames[
+                max(0, insertion - 1) : min(len(self._timeline_frames), insertion + 1)
+            ]
+            nearest = min(candidates, key=lambda candidate: abs(candidate - frame))
+            frame_index = self._timeline_to_frame[nearest]
+        self._frame_index = frame_index if frame_index is not None else -1
 
     def _is_sampled(self) -> bool:
         return (

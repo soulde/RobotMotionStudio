@@ -286,7 +286,7 @@ service._busy = True
 service._status = "running"
 service.stateChanged.emit()
 app.processEvents()
-assert objects["retargetStatusLabel"].property("text") == "Retargeting current frame…", (
+assert objects["retargetStatusLabel"].property("text") == "Fitting current frame…", (
     service.busy, service.status, objects["retargetStatusLabel"].property("text"))
 assert not objects["fitCurrentRetargetButton"].property("enabled")
 service._busy = False

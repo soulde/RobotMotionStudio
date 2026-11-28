@@ -70,6 +70,109 @@ def _scaled_joint_orientations(global_transforms: np.ndarray) -> np.ndarray:
     return np.array(transforms[:, 3:7], copy=True)
 
 
+def _quat_multiply(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """Multiply XYZW quaternions."""
+    lx, ly, lz, lw = left
+    rx, ry, rz, rw = right
+    return np.array(
+        [
+            lw * rx + lx * rw + ly * rz - lz * ry,
+            lw * ry - lx * rz + ly * rw + lz * rx,
+            lw * rz + lx * ry - ly * rx + lz * rw,
+            lw * rw - lx * rx - ly * ry - lz * rz,
+        ],
+        dtype=np.float64,
+    )
+
+
+def _quat_rotate(vector: np.ndarray, quaternion: np.ndarray) -> np.ndarray:
+    """Rotate one vector by an XYZW quaternion."""
+    qv = quaternion[:3]
+    twice_cross = 2.0 * np.cross(qv, vector)
+    return vector + quaternion[3] * twice_cross + np.cross(qv, twice_cross)
+
+
+def _align_preview_robot_root(
+    robot_positions: np.ndarray,
+    robot_orientations: np.ndarray,
+    source_root_position: np.ndarray,
+    source_root_orientation: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rigidly align a robot pose to the scaled source root in the Y-up view."""
+    robot_view = robot_positions[:, [0, 2, 1]].copy()
+    robot_view[:, 2] *= -1.0
+    quarter_turn_x = np.array([-np.sqrt(0.5), 0.0, 0.0, np.sqrt(0.5)])
+    inverse_quarter_turn_x = -quarter_turn_x
+    inverse_quarter_turn_x[3] *= -1.0
+    robot_view_orientations = np.stack(
+        [
+            _quat_multiply(_quat_multiply(quarter_turn_x, orientation), inverse_quarter_turn_x)
+            for orientation in robot_orientations
+        ]
+    )
+    root_rotation = _quat_multiply(
+        source_root_orientation,
+        np.array(
+            [
+                -robot_view_orientations[0, 0],
+                -robot_view_orientations[0, 1],
+                -robot_view_orientations[0, 2],
+                robot_view_orientations[0, 3],
+            ]
+        ),
+    )
+    root_rotation /= np.linalg.norm(root_rotation)
+    relative_positions = robot_view - robot_view[:1]
+    aligned_view = np.stack(
+        [_quat_rotate(position, root_rotation) for position in relative_positions]
+    )
+    aligned_view += source_root_position
+    aligned_view_orientations = np.stack(
+        [_quat_multiply(root_rotation, orientation) for orientation in robot_view_orientations]
+    )
+    aligned_newton_positions = aligned_view[:, [0, 2, 1]] * np.array([1.0, -1.0, 1.0])
+    aligned_newton_orientations = np.stack(
+        [
+            _quat_multiply(_quat_multiply(inverse_quarter_turn_x, orientation), quarter_turn_x)
+            for orientation in aligned_view_orientations
+        ]
+    )
+    return aligned_newton_positions, aligned_newton_orientations
+
+
+def _align_robot_motion_to_source_roots(
+    robot_positions: np.ndarray,
+    robot_orientations: np.ndarray,
+    scaled_source_transforms: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Align each fitted robot pose to the matching scaled source root pose."""
+    positions = np.asarray(robot_positions, dtype=np.float64)
+    orientations = np.asarray(robot_orientations, dtype=np.float64)
+    source = np.asarray(scaled_source_transforms, dtype=np.float64)
+    if (
+        positions.ndim != 3
+        or positions.shape[-1] != 3
+        or orientations.shape != (*positions.shape[:2], 4)
+        or source.ndim != 3
+        or source.shape[0] != positions.shape[0]
+        or source.shape[1] == 0
+        or source.shape[2] < 7
+    ):
+        raise SomaRetargetError("robot and scaled source root poses have incompatible shapes")
+    aligned = [
+        _align_preview_robot_root(
+            frame_positions,
+            frame_orientations,
+            source_frame[0, :3],
+            source_frame[0, 3:7],
+        )
+        for frame_positions, frame_orientations, source_frame in zip(
+            positions, orientations, source, strict=True
+        )
+    ]
+    return np.stack([frame[0] for frame in aligned]), np.stack([frame[1] for frame in aligned])
+
+
 class SomaRetargetAdapter:
     """Run one RMS frame selection through the installed SOMA pipeline."""
 
@@ -80,12 +183,17 @@ class SomaRetargetAdapter:
         robot_fk: Callable[..., tuple[object, ...]],
         catalog_loader: Callable[[], RetargetCatalog] | None = None,
         device_scope: Callable[[str], AbstractContextManager[object]] | None = None,
+        source_root_offset_factory: Callable[[], object] | None = None,
+        preview_runner: Callable[[RetargetRequest, object, object], tuple[object, ...]]
+        | None = None,
     ) -> None:
         self._load_bvh = load_bvh
         self._pipeline_factory = pipeline_factory
         self._robot_fk = robot_fk
         self._catalog_loader = catalog_loader
         self._device_scope = device_scope
+        self._source_root_offset_factory = source_root_offset_factory
+        self._preview_runner = preview_runner
         self._robot_package_paths: tuple[str, ...] = ()
 
     def configure_robot_packages(self, package_paths: tuple[str, ...]) -> None:
@@ -142,7 +250,7 @@ class SomaRetargetAdapter:
         try:
             scope = (
                 self._device_scope("cpu")
-                if request.operation == "fit_frame" and self._device_scope is not None
+                if request.operation in ("preview", "fit_frame") and self._device_scope is not None
                 else nullcontext()
             )
             with scope:
@@ -167,6 +275,12 @@ class SomaRetargetAdapter:
             source_buffer.sample_rate,
             local_transforms=selected_transforms,
         )
+        if request.operation == "preview":
+            if self._preview_runner is None:
+                raise SomaRetargetError("SOMA preview is unavailable for this target.")
+            fk_data = self._preview_runner(request, skeleton, selected_buffer)
+            return self._build_result(request, fk_data)
+
         pipeline = self._pipeline_factory(
             skeleton,
             "soma",
@@ -174,7 +288,12 @@ class SomaRetargetAdapter:
             dict(request.config) or None,
         )
         # An empty offsets list deliberately asks the fork to use its documented identity offsets.
-        pipeline.add_input_motions([selected_buffer], [], True)
+        offsets = (
+            [self._source_root_offset_factory()]
+            if self._source_root_offset_factory is not None
+            else []
+        )
+        pipeline.add_input_motions([selected_buffer], offsets, True)
         output_buffers = pipeline.execute()
         if not output_buffers or len(output_buffers) != 1:
             raise SomaRetargetError("SOMA pipeline did not return exactly one animation")
@@ -187,6 +306,12 @@ class SomaRetargetAdapter:
             raise SomaRetargetError("SOMA pipeline changed the source sample rate")
 
         fk_data = self._robot_fk(output_buffers, pipeline, selected_buffer)
+        return self._build_result(request, fk_data)
+
+    @staticmethod
+    def _build_result(
+        request: RetargetRequest, fk_data: tuple[object, ...]
+    ) -> RetargetResult:
         if len(fk_data) != 8:
             raise SomaRetargetError("robot FK conversion did not return both skeleton layers")
         (
@@ -229,9 +354,13 @@ class SomaRetargetAdapter:
             from soma_retargeter.pipelines.soma_retargeting_pipeline import (
                 SomaRetargetingPipeline,
             )
-            from soma_retargeter.pipelines.utils import get_retargeter_config
+            from soma_retargeter.pipelines.utils import create_robot_builder, get_retargeter_config
             from soma_retargeter.robotics import robot_registry
             from soma_retargeter.utils.newton_utils import get_name_from_label
+            from soma_retargeter.utils.space_conversion_utils import (
+                SpaceConverter,
+                get_facing_direction_type_from_str,
+            )
         except ImportError as error:
             raise SomaRetargetError(
                 "SOMA retargeting dependencies are unavailable; install with `uv sync --extra retarget`."
@@ -283,6 +412,71 @@ class SomaRetargetAdapter:
                 return RetargetCatalog((), "No configured SOMA robot targets were found.")
             return RetargetCatalog(tuple(target_configs))
 
+        def preview_fk(
+            request: RetargetRequest, source_skeleton: object, source_buffer: object
+        ) -> tuple[object, ...]:
+            """Build a scaled source Clip and root-aligned default robot FK without IK."""
+            from soma_retargeter.robotics.human_to_robot_scaler import HumanToRobotScaler
+
+            target_config = get_retargeter_config("soma", request.target)
+            retargeter_overrides = request.config.get("retargeter", {})
+            if isinstance(retargeter_overrides, dict):
+                target_config.update(retargeter_overrides)
+            scaler_path = Path(robot_registry.get_robot_asset_root(request.target)) / str(
+                target_config["human_robot_scaler_config"]
+            )
+            scaler_config = json.loads(scaler_path.read_text(encoding="utf-8"))
+            scaler_overrides = request.config.get("scaler", {})
+            if isinstance(scaler_overrides, dict):
+                scaler_config.update(scaler_overrides)
+            with tempfile.TemporaryDirectory(prefix="rms-preview-scaler-") as temporary_dir:
+                temporary_config = Path(temporary_dir) / "scaler.json"
+                temporary_config.write_text(json.dumps(scaler_config), encoding="utf-8")
+                scaler = HumanToRobotScaler(source_skeleton, str(temporary_config))
+
+            scaled_global = np.asarray(
+                scaler.compute_effectors_from_buffer(source_buffer, scale_animation=True),
+                dtype=np.float64,
+            )
+            if scaled_global.shape != (source_buffer.num_frames, len(scaler.mapped_joints), 7):
+                raise SomaRetargetError("scaler returned an invalid multi-frame skeleton")
+
+            builder = newton.ModelBuilder()
+            builder.add_world(create_robot_builder(request.target), xform=wp.transform_identity())
+            model = builder.finalize()
+            state = model.state()
+            newton.eval_fk(model, model.joint_q, model.joint_qd, state)
+            body_transforms = np.asarray(state.body_q.numpy(), dtype=np.float64).copy()
+            robot_positions = []
+            robot_orientations = []
+            for source_pose in scaled_global:
+                positions, orientations = _align_preview_robot_root(
+                    body_transforms[:, :3],
+                    body_transforms[:, 3:7],
+                    source_pose[0, :3],
+                    source_pose[0, 3:7],
+                )
+                robot_positions.append(positions)
+                robot_orientations.append(orientations)
+            robot_positions_array = np.asarray(robot_positions, dtype=np.float64)
+            robot_orientations_array = np.asarray(robot_orientations, dtype=np.float64)
+            names = tuple(get_name_from_label(label) for label in builder.body_label)
+            parents = _newton_body_parent_indices(
+                builder.body_count,
+                tuple(int(parent) for parent in builder.joint_parent),
+                tuple(int(child) for child in builder.joint_child),
+            )
+            return (
+                names,
+                parents,
+                np.concatenate((robot_positions_array, robot_orientations_array), axis=-1),
+                robot_positions_array,
+                tuple(scaler.mapped_joints),
+                tuple(int(parent) for parent in scaler.mapped_joint_parents),
+                np.stack([_scaled_joint_positions(frame) for frame in scaled_global]),
+                np.stack([_scaled_joint_orientations(frame) for frame in scaled_global]),
+            )
+
         def robot_fk(
             output_buffers: list[object], pipeline: object, source_buffer: object
         ) -> tuple[object, ...]:
@@ -326,6 +520,16 @@ class SomaRetargetAdapter:
                 )
                 scaled_positions.append(_scaled_joint_positions(global_transforms))
                 scaled_orientations.append(_scaled_joint_orientations(global_transforms))
+            scaled_global_transforms = np.concatenate(
+                (np.stack(scaled_positions), np.stack(scaled_orientations)), axis=-1
+            )
+            aligned_positions, aligned_orientations = _align_robot_motion_to_source_roots(
+                np.stack(body_positions),
+                np.stack(body_values)[:, :, 3:7],
+                scaled_global_transforms,
+            )
+            body_positions = list(aligned_positions)
+            body_values = list(np.concatenate((aligned_positions, aligned_orientations), axis=-1))
             return (
                 joint_names,
                 parent_indices,
@@ -343,6 +547,10 @@ class SomaRetargetAdapter:
             robot_fk,
             catalog_loader,
             device_scope=lambda device: wp.ScopedDevice(device),
+            source_root_offset_factory=lambda: SpaceConverter(
+                get_facing_direction_type_from_str("Mujoco")
+            ).transform(wp.transform_identity()),
+            preview_runner=preview_fk,
         )
 
 

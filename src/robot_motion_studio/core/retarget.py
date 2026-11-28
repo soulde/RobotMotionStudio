@@ -21,7 +21,7 @@ def _frame_indices(values: tuple[int, ...], name: str) -> tuple[int, ...]:
 
 @dataclass(frozen=True, slots=True)
 class RetargetRequest:
-    """Immutable description of one current-frame fit or Clip retarget request."""
+    """Immutable description of one skeleton preview, frame fit, or Clip retarget request."""
 
     request_id: int
     config_revision: int
@@ -32,7 +32,7 @@ class RetargetRequest:
     sample_rate: float
     target: str
     config: dict[str, object]
-    operation: Literal["fit_frame", "retarget_clip"]
+    operation: Literal["preview", "fit_frame", "retarget_clip"]
 
     def __post_init__(self) -> None:
         if self.request_id <= 0 or self.config_revision < 0:
@@ -43,8 +43,8 @@ class RetargetRequest:
             raise ValueError("target must not be empty")
         if not isfinite(self.sample_rate) or self.sample_rate <= 0.0:
             raise ValueError("sample_rate must be finite and positive")
-        if self.operation not in ("fit_frame", "retarget_clip"):
-            raise ValueError("operation must be fit_frame or retarget_clip")
+        if self.operation not in ("preview", "fit_frame", "retarget_clip"):
+            raise ValueError("operation must be preview, fit_frame, or retarget_clip")
         source_frames = _frame_indices(self.source_frame_indices, "source_frame_indices")
         timeline_frames = _frame_indices(self.timeline_frame_indices, "timeline_frame_indices")
         if len(source_frames) != len(timeline_frames):

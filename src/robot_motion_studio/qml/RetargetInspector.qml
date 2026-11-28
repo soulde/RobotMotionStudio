@@ -83,7 +83,13 @@ Rectangle {
             Label {
                 objectName: "retargetStatusLabel"
                 Layout.fillWidth: true
-                text: root.service.busy ? "Retargeting current frame…" : root.service.status
+                text: root.service.busy
+                      ? (root.service.activeOperation === "preview"
+                         ? "Loading Clip preview…"
+                         : root.service.activeOperation === "retarget_clip"
+                           ? "Retargeting selected Clip…"
+                           : "Fitting current frame…")
+                      : root.service.status
                 color: root.service.status === "failed" ? "#ef8b82" : "#929cab"
                 elide: Text.ElideRight
             }
@@ -104,7 +110,7 @@ Rectangle {
         Label {
             objectName: "retargetStalePreviewLabel"
             Layout.fillWidth: true
-            visible: root.service.previewStale
+            visible: root.service.previewStale && !root.service.busy
             text: "Preview is showing frame " + root.service.previewFrame + "; it is stale for the current frame."
             color: "#e9ad72"
             elide: Text.ElideRight

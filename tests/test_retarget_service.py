@@ -346,29 +346,59 @@ def test_live_fit_debounces_burst_of_config_changes() -> None:
     assert worker.requests[0].config["scaler"]["human_scale_ratio"] == 0.95
 
 
-def test_retarget_workspace_automatically_fits_and_keeps_only_latest_pending_frame() -> None:
+def test_retarget_workspace_loads_preview_and_frame_changes_do_not_fit() -> None:
     from PySide6.QtTest import QTest
 
     service, worker = _service()
     service.set_workspace_active(True)
     QTest.qWait(110)
-    first_request = worker.requests[0]
+    assert len(worker.requests) == 1
+    assert worker.requests[0].operation == "preview"
+    assert worker.requests[0].source_frame_indices == (1, 2, 8, 9)
+    assert worker.requests[0].timeline_frame_indices == (0, 1, 2, 3)
+    worker.messages.append(_result(worker.requests[-1]))
+    service._poll_worker()
 
     state = _state()
     sequence = TimelineSequence(state.clips)
-    service.set_context("/data/walk.bvh", state, sequence, 4)
-    service.set_context("/data/walk.bvh", state, sequence, 5)
+    service.set_context("/data/walk.bvh", state, sequence, 2)
     QTest.qWait(110)
 
     assert len(worker.requests) == 1
-    worker.messages.append(_result(first_request))
+    assert not service.previewStale
+
+    service.set_context("/data/walk.bvh", state, sequence, 4)
+    QTest.qWait(110)
+    assert len(worker.requests) == 2
+    assert worker.requests[-1].operation == "preview"
+    assert worker.requests[-1].source_frame_indices == (4, 5, 6)
+    assert worker.requests[-1].timeline_frame_indices == (4, 5, 6)
+
+    service.shutdown()
+
+
+def test_parameter_change_fits_current_frame_after_preview() -> None:
+    from PySide6.QtTest import QTest
+
+    service, worker = _service()
+    service.set_workspace_active(True)
+    QTest.qWait(110)
+    assert worker.requests[-1].operation == "preview"
+    worker.messages.append(_result(worker.requests[-1]))
     service._poll_worker()
 
-    assert service.currentResult is None
-    assert len(worker.requests) == 2
-    assert worker.requests[-1].source_frame_indices == (5,)
-    assert worker.requests[-1].timeline_frame_indices == (5,)
+    service._target_defaults[service.target] = {
+        "retargeter": {"ik_iterations": 24},
+        "scaler": {"human_scale_ratio": 1.0},
+    }
+    service._config = service._preferences.effective_config(
+        service.target, service._target_defaults[service.target]
+    )
+    service.set_config_value("retargeter.ik_iterations", 12)
+    QTest.qWait(110)
 
+    assert worker.requests[-1].operation == "fit_frame"
+    assert worker.requests[-1].source_frame_indices == (9,)
     service.shutdown()
 
 
@@ -389,8 +419,8 @@ def test_current_frame_fits_do_not_replace_explicit_clip_requests() -> None:
 
     assert service.currentResult.request_id == clip_request.request_id
     assert len(worker.requests) == 2
-    assert worker.requests[-1].operation == "fit_frame"
-    assert worker.requests[-1].source_frame_indices == (5,)
+    assert worker.requests[-1].operation == "preview"
+    assert worker.requests[-1].source_frame_indices == (4, 5, 6)
     service.shutdown()
 
 
@@ -420,7 +450,7 @@ def test_unexpected_worker_exit_restarts_before_dispatching_latest_pending_fit()
 
     assert first_worker.stopped
     assert recovered_worker.started
-    assert recovered_worker.requests[-1].source_frame_indices == (4,)
+    assert recovered_worker.requests[-1].source_frame_indices == (4, 5, 6)
     service.shutdown()
 
 
@@ -462,7 +492,7 @@ def test_recovered_worker_loads_project_robot_packages_before_pending_fit(tmp_pa
     service._poll_worker()
 
     assert recovered_worker.requests
-    assert recovered_worker.requests[-1].source_frame_indices == (4,)
+    assert recovered_worker.requests[-1].source_frame_indices == (4, 5, 6)
     service.shutdown()
 
 

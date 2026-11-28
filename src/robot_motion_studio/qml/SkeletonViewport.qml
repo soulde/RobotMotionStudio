@@ -179,19 +179,35 @@ Item {
         antialiasing: true
         property var viewportModel
         property bool drawBackdrop: true
+        readonly property bool scaledRetargetLayer:
+            root.retargetMode && viewportModel === root.viewportModel.scaledLayer
+        readonly property bool robotRetargetLayer:
+            root.retargetMode && viewportModel === root.viewportModel.robotLayer
+        property color boneColor: scaledRetargetLayer ? "#d99a43"
+                                  : robotRetargetLayer ? "#9578bd" : "#73c7ae"
+        property color jointColor: scaledRetargetLayer ? "#f3c77e"
+                                   : robotRetargetLayer ? "#cab8e4" : "#d8f4e9"
+        property color rootJointColor: scaledRetargetLayer ? "#ffd98a"
+                                       : robotRetargetLayer ? "#e3d8f2" : "#f3b56f"
         property real cameraFill: 0.82
         property real axisCellCount: 1
         property real rootJointRadius: 2.8
         property real jointRadius: 1.8
         property real rootTetherWidth: 2
         property real rootTetherDashLength: 4
-        property int rootTetherBoneIndex: {
+        property var rootTetherStart: [0.0, 0.0, 0.0]
+        property var rootTetherEnd: {
+            var points = viewportModel ? viewportModel.jointPositions : []
+            return points.length > 0 ? points[0] : [0.0, 0.0, 0.0]
+        }
+        readonly property var solidBoneEdges: {
             var parents = viewportModel ? viewportModel.jointParents : []
+            var edges = []
             for (var joint = 1; joint < parents.length; ++joint) {
-                if (parents[joint] === 0)
-                    return joint
+                if (parents[joint] >= 0)
+                    edges.push([parents[joint], joint])
             }
-            return -1
+            return edges
         }
 
         function projected(point, center, scale) {
@@ -274,32 +290,27 @@ Item {
             }
 
             if (root.showSkeleton && points.length > 0) {
-                var tetherIndex = rootTetherBoneIndex
-                if (tetherIndex > 0 && tetherIndex < points.length) {
-                    var tetherParent = parents[tetherIndex]
-                    var tetherStart = projected(points[tetherParent], center, scale)
-                    var tetherEnd = projected(points[tetherIndex], center, scale)
-                    ctx.beginPath()
-                    ctx.lineWidth = rootTetherWidth
-                    ctx.strokeStyle = "#687685"
-                    ctx.setLineDash([rootTetherDashLength, rootTetherDashLength])
-                    ctx.moveTo(tetherStart[0], tetherStart[1])
-                    ctx.lineTo(tetherEnd[0], tetherEnd[1])
-                    ctx.stroke()
-                    ctx.setLineDash([])
-                }
+                var tetherStart = projected(rootTetherStart, center, scale)
+                var tetherEnd = projected(rootTetherEnd, center, scale)
+                ctx.beginPath()
+                ctx.lineWidth = rootTetherWidth
+                ctx.strokeStyle = "#687685"
+                ctx.setLineDash([rootTetherDashLength, rootTetherDashLength])
+                ctx.moveTo(tetherStart[0], tetherStart[1])
+                ctx.lineTo(tetherEnd[0], tetherEnd[1])
+                ctx.stroke()
+                ctx.setLineDash([])
             }
 
             if (root.showSkeleton && points.length > 0) {
                 ctx.lineWidth = 2.5
-                ctx.strokeStyle = "#73c7ae"
+                ctx.strokeStyle = boneColor
                 ctx.beginPath()
-                for (var bone = 0; bone < points.length; ++bone) {
-                    var parent = parents[bone]
-                    if (parent < 0 || bone === rootTetherBoneIndex)
-                        continue
-                    var from = projected(points[parent], center, scale)
-                    var to = projected(points[bone], center, scale)
+                var edges = solidBoneEdges
+                for (var edgeIndex = 0; edgeIndex < edges.length; ++edgeIndex) {
+                    var edge = edges[edgeIndex]
+                    var from = projected(points[edge[0]], center, scale)
+                    var to = projected(points[edge[1]], center, scale)
                     ctx.moveTo(from[0], from[1])
                     ctx.lineTo(to[0], to[1])
                 }
@@ -308,7 +319,7 @@ Item {
                 for (var joint = 0; joint < points.length; ++joint) {
                     var point = projected(points[joint], center, scale)
                     ctx.beginPath()
-                    ctx.fillStyle = joint === 0 ? "#f3b56f" : "#d8f4e9"
+                    ctx.fillStyle = joint === 0 ? rootJointColor : jointColor
                     ctx.arc(point[0], point[1], joint === 0 ? rootJointRadius : jointRadius, 0, Math.PI * 2)
                     ctx.fill()
                     if (root.showJointNames && names[joint]) {
@@ -385,6 +396,10 @@ Item {
         visible: root.retargetMode
         z: 5
         antialiasing: true
+        property color sourceMarkerColor: "#f1b75a"
+        property color robotMarkerColor: "#aa8bcf"
+        property color selectedSourceMarkerColor: "#fff0c2"
+        property color selectedRobotMarkerColor: "#f4eaff"
         onPaint: {
             var ctx = getContext("2d")
             ctx.clearRect(0, 0, width, height)
@@ -401,11 +416,11 @@ Item {
                 if (sourcePosition) {
                     var sourcePoint = root.projectRetargetPoint(sourcePosition)
                     ctx.beginPath()
-                    ctx.fillStyle = selected ? "#f3b56f" : "#73c7ae"
+                    ctx.fillStyle = selected ? selectedSourceMarkerColor : sourceMarkerColor
                     ctx.arc(sourcePoint[0], sourcePoint[1], selected ? 6 : 4, 0, Math.PI * 2)
                     ctx.fill()
                     if (selected) {
-                        ctx.strokeStyle = "#f3b56f"
+                        ctx.strokeStyle = selectedSourceMarkerColor
                         ctx.lineWidth = 1
                         ctx.beginPath()
                         ctx.arc(sourcePoint[0], sourcePoint[1], 11, 0, Math.PI * 2)
@@ -420,7 +435,7 @@ Item {
                         continue
                     var robotPoint = root.projectRetargetPoint(robotPositions[robotIndex])
                     ctx.beginPath()
-                    ctx.fillStyle = selected ? "#e5b45f" : "#d18f55"
+                    ctx.fillStyle = selected ? selectedRobotMarkerColor : robotMarkerColor
                     ctx.arc(robotPoint[0], robotPoint[1], selected ? 5 : 3.5, 0, Math.PI * 2)
                     ctx.fill()
                 }

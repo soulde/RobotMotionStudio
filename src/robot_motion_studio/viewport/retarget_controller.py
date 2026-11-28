@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+import numpy as np
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from robot_motion_studio.core.retarget import RetargetResult
@@ -52,19 +53,35 @@ class RetargetViewportController(QObject):
 
     @Slot(object, "QVariantMap")
     def set_comparison(self, result: RetargetResult | None, config: Mapping[str, object]) -> None:
-        """Replace the displayed fit and rebuild correspondences from its config."""
+        """Update changed comparison data without rebuilding cached layers per frame tick."""
         result_changed = result is not self._result
+        normalized_config = dict(config)
+        config_changed = normalized_config != self._config
+        if not result_changed and not config_changed:
+            return
         self._result = result
-        self._config = dict(config)
-        if result is None:
+        self._config = normalized_config
+        if result_changed and result is None:
             self._scaled_layer.clear()
             self._robot_layer.clear()
-        else:
+        elif result_changed:
             timeline_frames = result.timeline_frame_indices
+            # Newton FK is Z-up; RMS's SOMA BVH viewport is Y-up. Apply the
+            # inverse of SOMA's Y-up -> Newton Z-up source transform here so
+            # robot bones and correspondence markers share the source view.
+            newton_positions = np.asarray(result.joint_positions)
+            robot_view_positions = np.stack(
+                (
+                    newton_positions[..., 0],
+                    newton_positions[..., 2],
+                    -newton_positions[..., 1],
+                ),
+                axis=-1,
+            )
             robot_skeleton, robot_motion = _motion_for_positions(
                 result.joint_names,
                 result.parent_indices,
-                result.joint_positions,
+                robot_view_positions,
                 result.sample_rate,
             )
             self._robot_layer.set_motion(robot_skeleton, robot_motion, timeline_frames)

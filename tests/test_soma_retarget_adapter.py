@@ -11,6 +11,8 @@ from robot_motion_studio.core.retarget import RetargetRequest
 from robot_motion_studio.retarget.soma_adapter import (
     SomaRetargetAdapter,
     SomaRetargetError,
+    _align_preview_robot_root,
+    _align_robot_motion_to_source_roots,
     _newton_body_parent_indices,
     _scaled_joint_orientations,
     _scaled_joint_positions,
@@ -144,6 +146,84 @@ def test_fit_current_frame_passes_a_single_original_pose() -> None:
 
     assert result.joint_values.shape == (1, 2, 7)
     assert calls["executed_frames"].tolist() == [[6.0, 7.0]]
+
+
+def test_preview_loads_scaled_and_default_robot_pose_without_running_pipeline() -> None:
+    calls, load_bvh, _pipeline_factory, robot_fk = _fakes()
+
+    def preview_runner(request, skeleton, source_buffer):
+        calls["preview_args"] = (skeleton, source_buffer.num_frames, request.target)
+        frame_count = source_buffer.num_frames
+        return (
+            ("root", "hip"),
+            (-1, 0),
+            np.zeros((frame_count, 2, 7)),
+            np.zeros((frame_count, 2, 3)),
+            ("root", "foot"),
+            (-1, 0),
+            np.ones((frame_count, 2, 3)),
+            np.tile([0.0, 0.0, 0.0, 1.0], (frame_count, 2, 1)),
+        )
+
+    def unexpected_fit(*_args):
+        raise AssertionError("preview must not construct or execute the IK pipeline")
+
+    adapter = SomaRetargetAdapter(load_bvh, unexpected_fit, robot_fk, preview_runner=preview_runner)
+    result = adapter.run(
+        _request(operation="preview", source_frames=(2, 3, 4), timeline_frames=(19, 20, 21))
+    )
+
+    assert calls["preview_args"][1:] == (3, "unitree_g1")
+    assert result.joint_positions.shape == (3, 2, 3)
+    assert result.scaled_joint_positions.shape == (3, 2, 3)
+    assert "executed_frames" not in calls
+
+
+def test_preview_robot_root_is_aligned_to_source_root_in_view_coordinates() -> None:
+    aligned, aligned_orientations = _align_preview_robot_root(
+        np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+        np.array([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]]),
+        np.array([1.0, 2.0, 3.0]),
+        np.array([0.0, 0.0, 0.0, 1.0]),
+    )
+    robot_view = np.array([aligned[:, 0], aligned[:, 2], -aligned[:, 1]]).T
+
+    assert robot_view[0].tolist() == [1.0, 2.0, 3.0]
+    assert np.allclose(robot_view[1] - robot_view[0], [0.0, 1.0, 0.0])
+    assert np.allclose(aligned_orientations[0], [0.0, 0.0, 0.0, 1.0])
+
+
+def test_fitted_robot_motion_root_tracks_scaled_source_root() -> None:
+    robot_positions = np.array([[[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]] * 2)
+    robot_orientations = np.tile([0.0, 0.0, 0.0, 1.0], (2, 2, 1))
+    scaled_source = np.array(
+        [
+            [[1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0]],
+            [[4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 1.0]],
+        ]
+    )
+
+    aligned_positions, _ = _align_robot_motion_to_source_roots(
+        robot_positions, robot_orientations, scaled_source
+    )
+    root_positions_in_view = aligned_positions[:, 0, :][:, [0, 2, 1]] * [1.0, 1.0, -1.0]
+
+    assert np.allclose(root_positions_in_view, [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+
+
+def test_soma_source_is_converted_to_newton_coordinates_before_fitting() -> None:
+    calls, load_bvh, pipeline_factory, robot_fk = _fakes()
+    source_root_offset = object()
+    adapter = SomaRetargetAdapter(
+        load_bvh,
+        pipeline_factory,
+        robot_fk,
+        source_root_offset_factory=lambda: source_root_offset,
+    )
+
+    adapter.run(_request(operation="fit_frame", source_frames=(3,), timeline_frames=(19,)))
+
+    assert calls["input"][1] == [source_root_offset]  # type: ignore[index]
 
 
 def test_fit_current_frame_scopes_entire_adapter_to_cpu_but_clip_does_not() -> None:
